@@ -1,0 +1,21 @@
+[package]
+name = "borrow-phy-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Latency, throughput, tail-jitter, and numerical parity benchmark harness for BorrowPHY"
+
+[dependencies]
+zeph-iq = { path = "../zeph-iq", default-features = false }
+clasp-rx = { path = "../clasp-rx", default-features = false }
+borrow-phy-core = { path = "../borrow-phy-core", default-features = false }
+
+[features]
+default = ["mock-gpu"]
+mock-gpu = ["zeph-iq/mock-gpu", "clasp-rx/mock-gpu", "borrow-phy-core/mock-gpu"]
+cuda-trt = ["zeph-iq/cuda-trt", "clasp-rx/cuda-trt", "borrow-phy-core/cuda-trt"]
+nvtx = []
+
+[lints]
+workspace = true

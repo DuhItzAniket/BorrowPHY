@@ -1,0 +1,13 @@
+/target
+Cargo.lock
+**/*.rs.bk
+*.engine
+*.plan
+*.onnx
+*.nsys-rep
+*.sqlite
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store

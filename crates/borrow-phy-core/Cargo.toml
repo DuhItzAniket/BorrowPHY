@@ -1,0 +1,19 @@
+[package]
+name = "borrow-phy-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "100% safe triple-buffered multi-stream CUDA/TensorRT orchestrator for BorrowPHY"
+
+[dependencies]
+zeph-iq = { path = "../zeph-iq", default-features = false }
+clasp-rx = { path = "../clasp-rx", default-features = false }
+
+[features]
+default = ["mock-gpu"]
+mock-gpu = ["zeph-iq/mock-gpu", "clasp-rx/mock-gpu"]
+cuda-trt = ["zeph-iq/cuda-trt", "clasp-rx/cuda-trt"]
+
+[lints]
+workspace = true

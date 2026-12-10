@@ -1,0 +1,18 @@
+[package]
+name = "clasp-rx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "RAII-safe NVIDIA TensorRT 10 execution wrapper with strict load-time tensor schema verification"
+
+[dependencies]
+zeph-iq = { path = "../zeph-iq", default-features = false }
+
+[features]
+default = ["mock-gpu"]
+mock-gpu = ["zeph-iq/mock-gpu"]
+cuda-trt = ["zeph-iq/cuda-trt"]
+
+[lints]
+workspace = true

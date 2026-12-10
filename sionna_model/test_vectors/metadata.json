@@ -1,0 +1,19 @@
+{
+  "mode": "synthetic",
+  "iq_tensor_name": "iq_grid",
+  "llr_tensor_name": "llrs",
+  "iq_dims": [
+    1,
+    4,
+    14,
+    72
+  ],
+  "llr_dims": [
+    1,
+    14,
+    72,
+    4
+  ],
+  "dtype": "f32",
+  "trtexec_command": "trtexec \\\n  --onnx=sionna_model/test_vectors/neural_rx.onnx \\\n  --saveEngine=sionna_model/test_vectors/neural_rx_fp16.engine \\\n  --fp16 \\\n  --memPoolSize=workspace:2048MiB"
+}

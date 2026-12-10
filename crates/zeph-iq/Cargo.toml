@@ -1,0 +1,15 @@
+[package]
+name = "zeph-iq"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zero-copy I/Q baseband ingestion, page-locked ring buffers, and typestate CUDA DMA transport"
+
+[features]
+default = ["mock-gpu"]
+mock-gpu = []
+cuda-trt = []
+
+[lints]
+workspace = true

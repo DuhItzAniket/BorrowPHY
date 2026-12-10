@@ -1,0 +1,262 @@
+//! Triple-buffered (N-way configurable) asynchronous multi-stream CUDA/TensorRT pipeline.
+//!
+//! Overlaps host I/Q ingestion (slot N+1), GPU TensorRT inference (slot N), and
+//! D2H LLR transfer + host consumption (slot N-1) across independent CUDA streams
+//! with zero `unsafe` code and zero steady-state heap allocations.
+
+use core::fmt;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use clasp_rx::{ClaspError, ExecutionContext, NeuralRxEngine};
+use zeph_iq::{CompletedSlot, CudaError, CudaStream, InFlightSlot, OfdmGridShape, SlotPool};
+
+/// Error returned by [`TripleBufferedPipeline`] operations.
+#[derive(Debug)]
+pub enum PipelineError {
+    /// Underlying CUDA stream, event, or DMA error.
+    Cuda(CudaError),
+    /// TensorRT engine or enqueue error.
+    Trt(ClaspError),
+    /// Invalid pipeline configuration (e.g., 0 streams or insufficient slot pool capacity).
+    InvalidConfig(&'static str),
+}
+
+impl fmt::Display for PipelineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cuda(e) => write!(f, "pipeline CUDA error: {e}"),
+            Self::Trt(e) => write!(f, "pipeline TensorRT error: {e}"),
+            Self::InvalidConfig(msg) => write!(f, "invalid pipeline configuration: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PipelineError {}
+
+impl From<CudaError> for PipelineError {
+    fn from(e: CudaError) -> Self {
+        Self::Cuda(e)
+    }
+}
+
+impl From<ClaspError> for PipelineError {
+    fn from(e: ClaspError) -> Self {
+        Self::Trt(e)
+    }
+}
+
+/// Configuration for [`TripleBufferedPipeline`].
+#[derive(Debug, Clone, Copy)]
+pub struct PipelineConfig {
+    /// Number of concurrent CUDA streams (3 for classic triple buffering; 1/2/4/8 for scaling studies).
+    pub num_streams: usize,
+}
+
+impl Default for PipelineConfig {
+    fn default() -> Self {
+        Self { num_streams: 3 }
+    }
+}
+
+/// Completed slot output bundled with end-to-end slot latency measurement.
+pub struct CompletedOutput<'pool> {
+    /// Synchronized slot carrying zero-copy host-pinned LLR slice.
+    pub slot: CompletedSlot<'pool>,
+    /// Wall-clock latency from host I/Q ingestion start to D2H completion.
+    pub latency: Duration,
+    /// Index of the CUDA stream that executed this slot.
+    pub stream_idx: usize,
+}
+
+/// Result of submitting one incoming slot to [`TripleBufferedPipeline::submit_slot`].
+pub enum SubmitOutcome<'pool> {
+    /// Slot was enqueued and the pipeline is still filling (no retired slot yet).
+    Enqueued,
+    /// Slot was enqueued and the oldest in-flight slot completed and was retired.
+    EnqueuedAndRetired(CompletedOutput<'pool>),
+    /// Pool had no free pinned slot; incoming frame was dropped (real-time backpressure).
+    FrameDropped {
+        /// Sequence number of the dropped frame.
+        seq: u64,
+    },
+}
+
+struct InFlightEntry<'pool> {
+    slot: InFlightSlot<'pool>,
+    submitted_at: Instant,
+    stream_idx: usize,
+}
+
+/// Multi-stream pipelined neural receiver orchestrator.
+///
+/// Borrows `&'pool SlotPool` and `&'engine NeuralRxEngine`, guaranteeing at compile time
+/// that neither the pinned/device memory pool nor the TensorRT engine can be destroyed
+/// while any slot is in flight.
+pub struct TripleBufferedPipeline<'pool, 'engine> {
+    pool: &'pool SlotPool,
+    streams: Vec<CudaStream>,
+    contexts: Vec<ExecutionContext<'engine>>,
+    in_flight: VecDeque<InFlightEntry<'pool>>,
+    next_stream: usize,
+    frames_submitted: u64,
+    frames_completed: u64,
+    frames_dropped: u64,
+}
+
+impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
+    /// Construct a new pipelined orchestrator with `config.num_streams` independent
+    /// CUDA streams and TensorRT execution contexts.
+    pub fn new(
+        pool: &'pool SlotPool,
+        engine: &'engine NeuralRxEngine,
+        config: PipelineConfig,
+    ) -> Result<Self, PipelineError> {
+        if config.num_streams == 0 {
+            return Err(PipelineError::InvalidConfig("num_streams must be >= 1"));
+        }
+        if pool.capacity() < config.num_streams {
+            return Err(PipelineError::InvalidConfig(
+                "SlotPool capacity must be >= num_streams to sustain pipelining",
+            ));
+        }
+        if pool.shape() != engine.shape() {
+            return Err(PipelineError::InvalidConfig(
+                "SlotPool OfdmGridShape must match NeuralRxEngine schema shape",
+            ));
+        }
+
+        let mut streams = Vec::with_capacity(config.num_streams);
+        let mut contexts = Vec::with_capacity(config.num_streams);
+        for _ in 0..config.num_streams {
+            streams.push(CudaStream::new()?);
+            contexts.push(engine.create_context()?);
+        }
+
+        Ok(Self {
+            pool,
+            streams,
+            contexts,
+            in_flight: VecDeque::with_capacity(config.num_streams),
+            next_stream: 0,
+            frames_submitted: 0,
+            frames_completed: 0,
+            frames_dropped: 0,
+        })
+    }
+
+    /// Configured OFDM resource grid geometry.
+    #[must_use]
+    pub fn shape(&self) -> OfdmGridShape {
+        self.pool.shape()
+    }
+
+    /// Number of concurrent CUDA streams in this pipeline.
+    #[must_use]
+    pub fn num_streams(&self) -> usize {
+        self.streams.len()
+    }
+
+    /// Total frames successfully submitted into the GPU pipeline.
+    #[must_use]
+    pub const fn frames_submitted(&self) -> u64 {
+        self.frames_submitted
+    }
+
+    /// Total frames synchronized and retired back to the host.
+    #[must_use]
+    pub const fn frames_completed(&self) -> u64 {
+        self.frames_completed
+    }
+
+    /// Total frames dropped due to pool exhaustion under real-time overload.
+    #[must_use]
+    pub const fn frames_dropped(&self) -> u64 {
+        self.frames_dropped
+    }
+
+    /// Ingest one baseband slot into page-locked host memory via `fill_iq`, enqueue
+    /// H2D -> TensorRT `enqueueV3` -> D2H on the next CUDA stream, and retire the oldest
+    /// in-flight slot if the pipeline is at full depth.
+    pub fn submit_slot<F>(
+        &mut self,
+        seq: u64,
+        fill_iq: F,
+    ) -> Result<SubmitOutcome<'pool>, PipelineError>
+    where
+        F: FnOnce(&mut [f32]),
+    {
+        // If pipeline is already at full stream depth, retire oldest slot first so its
+        // pinned/device slot can be recycled cleanly if pool capacity == num_streams.
+        let retired = if self.in_flight.len() >= self.streams.len() {
+            Some(self.retire_oldest()?)
+        } else {
+            None
+        };
+
+        let Some(mut pinned) = self.pool.try_acquire() else {
+            self.frames_dropped += 1;
+            return Ok(SubmitOutcome::FrameDropped { seq });
+        };
+
+        let submitted_at = Instant::now();
+        pinned.set_seq(seq);
+        fill_iq(pinned.as_iq_mut_slice());
+
+        let stream_idx = self.next_stream;
+        self.next_stream = (self.next_stream + 1) % self.streams.len();
+        let stream = &self.streams[stream_idx];
+        let ctx = &mut self.contexts[stream_idx];
+
+        let mut in_flight = pinned.submit_h2d(stream)?;
+        ctx.enqueue_slot(&mut in_flight, stream)?;
+        in_flight.enqueue_d2h(stream)?;
+
+        self.in_flight.push_back(InFlightEntry {
+            slot: in_flight,
+            submitted_at,
+            stream_idx,
+        });
+        self.frames_submitted += 1;
+
+        match retired {
+            Some(out) => Ok(SubmitOutcome::EnqueuedAndRetired(out)),
+            None => Ok(SubmitOutcome::Enqueued),
+        }
+    }
+
+    /// Synchronize and retire the oldest in-flight slot, if any.
+    pub fn poll_retire(&mut self) -> Result<Option<CompletedOutput<'pool>>, PipelineError> {
+        if self.in_flight.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.retire_oldest()?))
+    }
+
+    /// Drain all remaining in-flight slots in FIFO order, invoking `on_complete` for each.
+    pub fn flush<F>(&mut self, mut on_complete: F) -> Result<(), PipelineError>
+    where
+        F: FnMut(CompletedOutput<'pool>),
+    {
+        while !self.in_flight.is_empty() {
+            let out = self.retire_oldest()?;
+            on_complete(out);
+        }
+        Ok(())
+    }
+
+    fn retire_oldest(&mut self) -> Result<CompletedOutput<'pool>, PipelineError> {
+        let entry = self
+            .in_flight
+            .pop_front()
+            .expect("retire_oldest called on empty in_flight queue");
+        let completed = entry.slot.synchronize()?;
+        let latency = entry.submitted_at.elapsed();
+        self.frames_completed += 1;
+        Ok(CompletedOutput {
+            slot: completed,
+            latency,
+            stream_idx: entry.stream_idx,
+        })
+    }
+}
