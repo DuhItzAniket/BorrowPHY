@@ -204,6 +204,7 @@ mod backend {
         /// # Safety
         /// Caller must hold exclusive lease on the owning `SlotStorage` and ensure no GPU DMA
         /// is currently reading from or writing to this host buffer.
+        #[allow(clippy::mut_from_ref)]
         pub(crate) unsafe fn as_mut_slice(&self) -> &mut [f32] {
             // SAFETY: Upheld by caller's exclusive lease and typestate `HostPinned` invariant.
             unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
@@ -396,6 +397,7 @@ mod backend {
 
         /// # Safety
         /// Caller must hold exclusive lease on the owning `SlotStorage`.
+        #[allow(clippy::mut_from_ref)]
         pub(crate) unsafe fn as_mut_slice(&self) -> &mut [f32] {
             // SAFETY: Exclusive lease on `SlotStorage` guarantees unique mutable access.
             unsafe { &mut *self.data.get() }

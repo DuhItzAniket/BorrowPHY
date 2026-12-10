@@ -60,6 +60,24 @@
 //! let _llrs = in_flight.as_llr_slice();
 //! ```
 
+//! ### 4. Preventing double-submission of the same [`PinnedSlot`] onto two concurrent streams
+//!
+//! Because `submit_h2d` consumes `PinnedSlot` by value (affine ownership), submitting the same
+//! buffer to two CUDA streams simultaneously is rejected at compile time:
+//!
+//! ```compile_fail
+//! use zeph_iq::{CudaStream, OfdmGridShape, SlotPool};
+//!
+//! let pool = SlotPool::new(OfdmGridShape::nr_pusch_compact(), 2).unwrap();
+//! let s1 = CudaStream::new().unwrap();
+//! let s2 = CudaStream::new().unwrap();
+//! let slot = pool.try_acquire().unwrap();
+//!
+//! let _in_flight_1 = slot.submit_h2d(&s1).unwrap();
+//! // COMPILE ERROR: use of moved value `slot`.
+//! let _in_flight_2 = slot.submit_h2d(&s2).unwrap();
+//! ```
+
 #![deny(unsafe_code)]
 
 mod ffi;
@@ -70,7 +88,7 @@ pub mod slot;
 pub mod stream;
 
 pub use ffi::CudaError;
-pub use grid::{Complex32, OfdmGridShape, SampleDtype};
+pub use grid::{Complex32, OfdmGridShape, SampleDtype, F16};
 pub use pool::SlotPool;
 pub use ring::SpscIndexRing;
 pub use slot::{

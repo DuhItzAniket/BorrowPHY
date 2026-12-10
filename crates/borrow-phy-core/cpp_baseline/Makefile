@@ -1,0 +1,29 @@
+CXX ?= g++
+CXXFLAGS ?= -std=c++17 -O3 -Wall -Wextra
+CUDA_HOME ?= /usr/local/cuda
+
+.PHONY: all mock cuda bugs clean
+
+all: mock bugs
+
+mock: baseline_rx_mock
+
+baseline_rx_mock: baseline_rx.cpp
+	$(CXX) $(CXXFLAGS) -DBORROWPHY_MOCK_GPU baseline_rx.cpp -o baseline_rx_mock
+
+cuda: baseline_rx_cuda
+
+baseline_rx_cuda: baseline_rx.cpp
+	$(CXX) $(CXXFLAGS) -DBORROWPHY_CUDA_TRT baseline_rx.cpp \
+		-I$(CUDA_HOME)/include -I/usr/include/x86_64-linux-gnu \
+		-L$(CUDA_HOME)/lib64 -L/usr/lib/x86_64-linux-gnu \
+		-lnvinfer -lcudart -o baseline_rx_cuda
+
+bugs: bug_injection
+	./bug_injection
+
+bug_injection: bug_injection.cpp
+	$(CXX) $(CXXFLAGS) -Werror bug_injection.cpp -pthread -o bug_injection
+
+clean:
+	rm -f baseline_rx_mock baseline_rx_cuda bug_injection

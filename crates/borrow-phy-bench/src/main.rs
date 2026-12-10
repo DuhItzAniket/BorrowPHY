@@ -26,6 +26,7 @@ struct BenchArgs {
     profile: String,
     engine_path: Option<PathBuf>,
     parity_dir: Option<PathBuf>,
+    csv_path: Option<PathBuf>,
 }
 
 impl Default for BenchArgs {
@@ -38,6 +39,7 @@ impl Default for BenchArgs {
             profile: "compact".to_string(),
             engine_path: None,
             parity_dir: None,
+            csv_path: None,
         }
     }
 }
@@ -74,6 +76,10 @@ fn parse_args() -> Result<BenchArgs, String> {
                 let v = it.next().ok_or("missing value for --parity-dir")?;
                 args.parity_dir = Some(PathBuf::from(v));
             }
+            "--csv" => {
+                let v = it.next().ok_or("missing value for --csv")?;
+                args.csv_path = Some(PathBuf::from(v));
+            }
             "--help" | "-h" => {
                 println!(
                     "BorrowPHY Benchmark Harness\n\
@@ -82,9 +88,10 @@ fn parse_args() -> Result<BenchArgs, String> {
                      --warmup <N>         Warmup slots before timing (default: 200)\n  \
                      --slots <N>          Measured slots (default: 2000)\n  \
                      --numerology <1|2>   5G NR numerology (1=500us, 2=250us; default: 1)\n  \
-                     --profile <name>     Grid profile: compact | 51rb (default: compact)\n  \
+                     --profile <name>     Grid profile: compact | 51rb | 273rb (default: compact)\n  \
                      --engine <path>      TensorRT .engine file (required for cuda-trt)\n  \
-                     --parity-dir <dir>   Directory with iq_input.bin and llr_expected.bin"
+                     --parity-dir <dir>   Directory with iq_input.bin and llr_expected.bin\n  \
+                     --csv <path>         Append summary metrics as CSV row"
                 );
                 std::process::exit(0);
             }
@@ -106,8 +113,9 @@ fn main() -> ExitCode {
     let shape = match args.profile.as_str() {
         "compact" => OfdmGridShape::nr_pusch_compact(),
         "51rb" => OfdmGridShape::nr_pusch_51rb(),
+        "273rb" => OfdmGridShape::nr_pusch_273rb(),
         other => {
-            eprintln!("error: unsupported --profile '{other}' (expected compact | 51rb)");
+            eprintln!("error: unsupported --profile '{other}' (expected compact | 51rb | 273rb)");
             return ExitCode::FAILURE;
         }
     };
@@ -293,6 +301,50 @@ fn main() -> ExitCode {
     println!("  Tail jitter (us)   : {:.2} (P99.9 - P50)", summary.tail_jitter_us);
     println!("  Deadline misses    : {} ({:.3}%)", over_budget, deadline_miss_pct);
     println!("  Frame drop rate    : {} ({:.3}%)", dropped_during, drop_rate_pct);
+
+    if let Some(csv_path) = &args.csv_path {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+        let write_header = !csv_path.exists()
+            || std::fs::metadata(csv_path).map(|m| m.len() == 0).unwrap_or(true);
+        if let Some(parent) = csv_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match OpenOptions::new().create(true).append(true).open(csv_path) {
+            Ok(mut f) => {
+                if write_header {
+                    let _ = writeln!(
+                        f,
+                        "runtime,backend,profile,streams,slots,numerology,slots_per_sec,mbps,min_us,mean_us,p50_us,p90_us,p99_us,p999_us,max_us,jitter_us,deadline_miss_pct,drop_rate_pct"
+                    );
+                }
+                let backend_short = if cfg!(feature = "cuda-trt") { "cuda-trt" } else { "mock-gpu" };
+                let _ = writeln!(
+                    f,
+                    "rust,{backend_short},{},{},{},{},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4}",
+                    args.profile,
+                    args.num_streams,
+                    summary.count,
+                    args.numerology,
+                    slots_per_sec,
+                    throughput_mbps,
+                    summary.min_us,
+                    summary.mean_us,
+                    summary.p50_us,
+                    summary.p90_us,
+                    summary.p99_us,
+                    summary.p999_us,
+                    summary.max_us,
+                    summary.tail_jitter_us,
+                    deadline_miss_pct,
+                    drop_rate_pct
+                );
+            }
+            Err(e) => {
+                eprintln!("warning: could not write CSV {}: {e}", csv_path.display());
+            }
+        }
+    }
 
     ExitCode::SUCCESS
 }

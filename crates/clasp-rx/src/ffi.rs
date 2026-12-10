@@ -180,6 +180,7 @@ mod backend {
     unsafe impl Send for RawTrtContext {}
 
     impl RawTrtContext {
+        #[allow(clippy::too_many_arguments)]
         pub(crate) fn enqueue_v3(
             &mut self,
             iq_name: &CString,
@@ -320,6 +321,7 @@ mod backend {
         ///
         /// Matches `sionna_model/export_neural_rx.py --synthetic-vectors` for automated
         /// end-to-end numerical parity verification on CPU-only machines.
+        #[allow(clippy::too_many_arguments)]
         pub(crate) fn enqueue_v3(
             &mut self,
             _iq_name: &CString,

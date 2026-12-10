@@ -11,3 +11,7 @@ __pycache__/
 .venv/
 venv/
 .DS_Store
+crates/borrow-phy-core/cpp_baseline/baseline_rx_mock
+crates/borrow-phy-core/cpp_baseline/baseline_rx_cuda
+crates/borrow-phy-core/cpp_baseline/bug_injection
+

@@ -1,0 +1,39 @@
+name: BorrowPHY CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-and-cpp-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Audit unsafe-Rust TCB footprint (< 300 LOC)
+        run: python3 scripts/audit_unsafe.py
+
+      - name: Run Clippy (deny all warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit tests and compile_fail safety doctests
+        run: cargo test --workspace
+
+      - name: Generate parity test vectors & run Rust benchmark + parity check
+        run: |
+          python3 sionna_model/export_neural_rx.py --mode synthetic --profile compact --out-dir sionna_model/test_vectors
+          cargo run --release -p borrow-phy-bench -- \
+            --streams 3 --slots 2000 --numerology 2 \
+            --parity-dir sionna_model/test_vectors
+
+      - name: Build and run C++17 reference baseline & bug-injection suite
+        run: |
+          make -C crates/borrow-phy-core/cpp_baseline all
+          ./crates/borrow-phy-core/cpp_baseline/baseline_rx_mock --streams 3 --slots 2000 --numerology 2 --profile compact
