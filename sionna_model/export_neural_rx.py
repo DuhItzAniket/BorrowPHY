@@ -275,24 +275,33 @@ def run_sionna_mode(
         output_path=str(onnx_path),
     )
     # Ensure exact I/O tensor names ("iq_grid" and "llrs") matching ClaspRX EngineSchema
-    for inp_tensor in model_proto.graph.input:
-        old_in = inp_tensor.name
-        if old_in != "iq_grid":
-            for node in model_proto.graph.node:
-                for i, x_name in enumerate(node.input):
-                    if x_name == old_in:
-                        node.input[i] = "iq_grid"
-            inp_tensor.name = "iq_grid"
-    for out_tensor in model_proto.graph.output:
-        old_name = out_tensor.name
-        if old_name != "llrs":
-            for node in model_proto.graph.node:
-                for i, o in enumerate(node.output):
-                    if o == old_name:
-                        node.output[i] = "llrs"
-            out_tensor.name = "llrs"
+    init_names = {init.name for init in model_proto.graph.initializer}
+    user_inputs = [t for t in model_proto.graph.input if t.name not in init_names]
+    if user_inputs and user_inputs[0].name != "iq_grid":
+        old_in = user_inputs[0].name
+        for node in model_proto.graph.node:
+            for i, x_name in enumerate(node.input):
+                if x_name == old_in:
+                    node.input[i] = "iq_grid"
+        user_inputs[0].name = "iq_grid"
+
+    if model_proto.graph.output and model_proto.graph.output[0].name != "llrs":
+        old_out = model_proto.graph.output[0].name
+        for node in model_proto.graph.node:
+            for i, o in enumerate(node.output):
+                if o == old_out:
+                    node.output[i] = "llrs"
+        model_proto.graph.output[0].name = "llrs"
+
     with open(onnx_path, "wb") as f:
         f.write(model_proto.SerializeToString())
+
+    try:
+        import onnx
+        onnx.checker.check_model(str(onnx_path))
+        print("[BorrowPHY] onnx.checker.check_model PASSED")
+    except Exception as exc:
+        print(f"[BorrowPHY] warning: onnx.checker reported: {exc}")
 
     # Generate ground-truth binary parity vectors
     test_iq = np.random.normal(0.0, 0.7, size=(b, in_ch, n_sym, n_sc)).astype(np.float32)
