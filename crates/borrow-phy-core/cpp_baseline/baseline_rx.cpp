@@ -67,10 +67,10 @@ struct SlotMem {
     cudaEvent_t ev = nullptr;
 
     void init(size_t iq_len, size_t llr_len) {
-        cudaHostAlloc(&host_iq, iq_len * sizeof(float), cudaHostAllocDefault);
-        cudaMalloc(&dev_iq, iq_len * sizeof(float));
-        cudaMalloc(&dev_llr, llr_len * sizeof(float));
-        cudaHostAlloc(&host_llr, llr_len * sizeof(float), cudaHostAllocDefault);
+        cudaHostAlloc(reinterpret_cast<void**>(&host_iq), iq_len * sizeof(float), cudaHostAllocDefault);
+        cudaMalloc(reinterpret_cast<void**>(&dev_iq), iq_len * sizeof(float));
+        cudaMalloc(reinterpret_cast<void**>(&dev_llr), llr_len * sizeof(float));
+        cudaHostAlloc(reinterpret_cast<void**>(&host_llr), llr_len * sizeof(float), cudaHostAllocDefault);
         cudaEventCreateWithFlags(&ev, cudaEventDisableTiming);
     }
 
