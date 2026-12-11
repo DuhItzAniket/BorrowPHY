@@ -254,22 +254,35 @@ def run_sionna_mode(
             if (step + 1) % max(1, train_steps // 5) == 0:
                 print(f"  step {step + 1}/{train_steps} | BCE loss = {float(loss):.4f}")
 
-    # Export ONNX via tf2onnx
+    # Export ONNX via @tf.function + tf2onnx.convert.from_function (compatible with Keras 2 & Keras 3)
     onnx_path = out_dir / "neural_rx.onnx"
-    spec = (
+    input_spec = (
         tf.TensorSpec(
             (None if dynamic_batch else b, in_ch, n_sym, n_sc),
             tf.float32,
             name="iq_grid",
         ),
     )
-    model_proto, _ = tf2onnx.convert.from_keras(
-        model,
-        input_signature=spec,
+
+    @tf.function(input_signature=input_spec)
+    def serving_fn(iq_grid):
+        return {"llrs": model(iq_grid, training=False)}
+
+    model_proto, _ = tf2onnx.convert.from_function(
+        serving_fn,
+        input_signature=input_spec,
         opset=17,
         output_path=str(onnx_path),
     )
-    # Rename output tensor explicitly to "llrs" if Keras appended ":0" or layer suffix
+    # Ensure exact I/O tensor names ("iq_grid" and "llrs") matching ClaspRX EngineSchema
+    for inp_tensor in model_proto.graph.input:
+        old_in = inp_tensor.name
+        if old_in != "iq_grid":
+            for node in model_proto.graph.node:
+                for i, x_name in enumerate(node.input):
+                    if x_name == old_in:
+                        node.input[i] = "iq_grid"
+            inp_tensor.name = "iq_grid"
     for out_tensor in model_proto.graph.output:
         old_name = out_tensor.name
         if old_name != "llrs":

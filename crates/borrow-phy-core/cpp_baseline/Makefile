@@ -1,6 +1,8 @@
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O3 -Wall -Wextra
 CUDA_HOME ?= /usr/local/cuda
+TENSORRT_INC_DIR ?= /usr/include/x86_64-linux-gnu
+TENSORRT_LIB_DIR ?= /usr/lib/x86_64-linux-gnu
 
 .PHONY: all mock cuda bugs clean
 
@@ -15,8 +17,9 @@ cuda: baseline_rx_cuda
 
 baseline_rx_cuda: baseline_rx.cpp
 	$(CXX) $(CXXFLAGS) -DBORROWPHY_CUDA_TRT baseline_rx.cpp \
-		-I$(CUDA_HOME)/include -I/usr/include/x86_64-linux-gnu \
-		-L$(CUDA_HOME)/lib64 -L/usr/lib/x86_64-linux-gnu \
+		-I$(CUDA_HOME)/include -I$(TENSORRT_INC_DIR) -I/usr/include/x86_64-linux-gnu \
+		-L$(CUDA_HOME)/lib64 -L$(TENSORRT_LIB_DIR) -L/usr/lib/x86_64-linux-gnu \
+		-Wl,-rpath,$(TENSORRT_LIB_DIR) -Wl,-rpath,$(CUDA_HOME)/lib64 \
 		-lnvinfer -lcudart -o baseline_rx_cuda
 
 bugs: bug_injection

@@ -5,6 +5,7 @@
 
 #![allow(unsafe_code)]
 
+#[cfg(all(feature = "mock-gpu", not(feature = "cuda-trt")))]
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::fmt;
