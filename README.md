@@ -1,83 +1,208 @@
+<div align="center">
+
 # BorrowPHY
 
-**Memory-Safe, Zero-Copy Rust Runtime for NVIDIA Sionna Neural Receivers via TensorRT**
+### Memory-Safe, Zero-Copy Rust Runtime for NVIDIA Sionna Neural Receivers via TensorRT
 
-> Academic research prototype targeting USENIX ATC / IEEE ICMLCN / IEEE Wireless Communications Letters (Research Blueprint 2 — NVIDIA 6G Developers Program).
+[![CI](https://github.com/DuhItzAniket/BorrowPHY/actions/workflows/ci.yml/badge.svg)](https://github.com/DuhItzAniket/BorrowPHY/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%20MSRV%201.75-orange?logo=rust)](https://www.rust-lang.org/)
+[![CUDA / TensorRT](https://img.shields.io/badge/NVIDIA-CUDA%2012%2B%20%7C%20TensorRT%2010-76B900?logo=nvidia)](https://developer.nvidia.com/tensorrt)
+[![Unsafe TCB](https://img.shields.io/badge/unsafe%20TCB-103%20LOC%20(4.16%25)-brightgreen)](#unsafe-rust-tcb-audit)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/DuhItzAniket/BorrowPHY/blob/main/notebooks/BorrowPHY_Colab_GPU_Pipeline.ipynb)
 
-## Architecture
+*Eliminating C++ Baseband Memory & Stream Data-Race Bugs in GPU-Accelerated 6G AI-RAN Physical-Layer Pipelines*
 
-```text
-  [Radio / Sionna I/Q]
-           │  zero-copy write into page-locked host memory
-           ▼
-   crates/zeph-iq (ZephIQ)
-     ├── SlotPool + lock-free SpscIndexRing (0 heap allocs on hot path)
-     ├── PinnedSlot<'pool> ──.submit_h2d()──► InFlightSlot<'pool> ──.synchronize()──► CompletedSlot<'pool>
-     └── Isolated `ffi` module (CUDA runtime DMA / streams / events + mock-gpu backend)
-           │  zero-copy DeviceSlotBindings (no intermediate copies)
-           ▼
-   crates/clasp-rx (ClaspRX)
-     ├── NeuralRxEngine (strict load-time tensor shape/dtype/direction validation)
-     ├── ExecutionContext<'engine>::enqueue_slot() -> TensorRT 10 enqueueV3
-     └── Minimal C++17 TensorRT shim (`cpp/trt_shim.cpp`) + mock-gpu backend
-           │  100% safe Rust (#![forbid(unsafe_code)])
-           ▼
-   crates/borrow-phy-core
-     ├── TripleBufferedPipeline (ingest N+1, infer N, D2H N-1 across concurrent CUDA streams)
-     └── parity.rs (automated MAE / MaxAE / RMSE / sign-parity check against Sionna ground truth)
-           │
-           ▼
-   crates/borrow-phy-bench
-     └── Latency percentiles (P50/P90/P99/P99.9), tail jitter, Mbps, deadline misses, optional NVTX
+</div>
+
+---
+
+## Overview
+
+Neural receivers trained in **NVIDIA Sionna** jointly replace classical channel estimation, equalization, and soft demapping with a single deep neural network, outperforming traditional 5G/6G receivers in high-mobility and low-pilot regimes. Deploying them into real-time base stations, however, forces teams to rewrite I/Q ingestion, pinned DMA ring buffers, CUDA stream orchestration, and TensorRT execution in memory-unsafe C++ — where a single use-after-free, buffer overrun, or asynchronous DMA race can silently corrupt adjacent user payloads or crash the radio unit.
+
+**BorrowPHY** is an academic research prototype targeting **USENIX ATC / IEEE ICMLCN / IEEE Wireless Communications Letters** (developed within the **NVIDIA 6G Developers Program**). It proves that Rust's ownership model, borrow checker, and zero-cost typestates can wrap **NVIDIA CUDA 12+** and **TensorRT 10 (`enqueueV3`)** with **zero-copy DMA efficiency**, **zero steady-state heap allocations**, and **compile-time elimination of asynchronous CPU–GPU memory bugs**.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    subgraph Offline["1. Offline Training & Export (Python / Sionna)"]
+        Sionna["NVIDIA Sionna\n5G NR PUSCH ResNet-2D\n[B, 2*N_rx, N_sym, N_sc]"]
+        ONNX["tf2onnx (Opset 17)\nneural_rx.onnx"]
+        TRTPlan["trtexec --fp16\nneural_rx_fp16.engine"]
+        Sionna --> ONNX --> TRTPlan
+    end
+
+    subgraph ZephIQ["2. crates/zeph-iq (ZephIQ)"]
+        Pool["SlotPool\nPage-Locked Host + Device Buffers\n+ Lock-Free SpscIndexRing"]
+        Pinned["PinnedSlot&lt;'pool&gt;\n(HostPinned)"]
+        InFlight["InFlightSlot&lt;'pool&gt;\n(DeviceInFlight)"]
+        Completed["CompletedSlot&lt;'pool&gt;\n(Completed)"]
+        Pool --> Pinned
+        Pinned -- "submit_h2d(self, &stream)" --> InFlight
+        InFlight -- "synchronize(self)" --> Completed
+        Completed -- "Drop / recycle()" --> Pool
+    end
+
+    subgraph ClaspRX["3. crates/clasp-rx (ClaspRX)"]
+        Engine["NeuralRxEngine\nLoad-Time Shape & Dtype Validator"]
+        Ctx["ExecutionContext&lt;'engine&gt;\nZero-Copy enqueue_slot() -> enqueueV3"]
+        Engine --> Ctx
+    end
+
+    subgraph Core["4. crates/borrow-phy-core (#![forbid(unsafe_code)])"]
+        Pipe["TripleBufferedPipeline\nIngest N+1 | Infer N | D2H N-1\n(1, 2, 3, 4, 8 Concurrent CUDA Streams)"]
+        Parity["Numerical Parity Verifier\nMAE / MaxAE / RMSE / Sign Parity"]
+    end
+
+    subgraph Bench["5. crates/borrow-phy-bench"]
+        Hist["LatencyHistogram + Optional NVTX\nP50 / P99 / P99.9 / Jitter / Mbps / Drops"]
+    end
+
+    TRTPlan -. "RAII Deserialize" .-> Engine
+    InFlight -- "DeviceSlotBindings\n(Zero-Copy GPU Ptrs)" --> Ctx
+    Ctx -- "Async D2H + CudaEvent" --> InFlight
+    ZephIQ --> Pipe
+    ClaspRX --> Pipe
+    Completed -- "Zero-Copy &[f32] LLRs" --> Parity
+    Pipe --> Hist
 ```
 
-## Compile-Time Memory & Stream Safety Guarantees
+---
 
-1. **Zero `unsafe` outside FFI boundaries**: `borrow-phy-core` and `borrow-phy-bench` use `#![forbid(unsafe_code)]`. All `unsafe` FFI calls are isolated strictly inside `crates/zeph-iq/src/ffi.rs` and `crates/clasp-rx/src/ffi.rs`, with explicit `// SAFETY:` invariants on every block.
-2. **Typestate-enforced DMA exclusivity**: `PinnedSlot::submit_h2d(self, &stream)` consumes host write access by value; attempting to mutate an in-flight buffer or read LLRs before `.synchronize()` fails at compile time (verified via `compile_fail` doctests).
-3. **Lifetime-enforced pool & engine liveness**: `RxSlotBuffer<'pool, S>` borrows `&'pool SlotPool` and `ExecutionContext<'engine>` borrows `&'engine NeuralRxEngine`, statically preventing use-after-free.
+## Typestate Buffer Ownership (`zeph-iq`)
 
-## Quickstart (CPU-Only / `mock-gpu` Mode)
+BorrowPHY encodes asynchronous CUDA DMA and event synchronization directly in Rust's type system:
 
+```mermaid
+stateDiagram-v2
+    [*] --> HostPinned: SlotPool::try_acquire()
+    HostPinned --> DeviceInFlight: submit_h2d(self, &stream)\n[Consumes host write access]
+    DeviceInFlight --> DeviceInFlight: clasp_rx::enqueue_slot()\n+ enqueue_d2h(&stream)
+    DeviceInFlight --> Completed: synchronize(self)\n[Waits on CudaEvent]
+    Completed --> HostPinned: recycle(self)
+    Completed --> [*]: drop() -> SpscIndexRing
+```
+
+### Compile-Time Safety vs. C++17 Baseline
+
+All 5 safety invariants below are enforced as automated `compile_fail` doctests in CI, compared directly against [crates/borrow-phy-core/cpp_baseline/bug_injection.cpp](crates/borrow-phy-core/cpp_baseline/bug_injection.cpp):
+
+| Baseband Memory / Stream Bug | BorrowPHY (Safe Rust) | C++17 (`-Wall -Wextra -Werror`) |
+|---|---|---|
+| **1. Concurrent host write while H2D DMA is in flight** | Rejected at compile time (`E0382`, moved value) | Compiles silently (silent data race) |
+| **2. Dropping `SlotPool` while an `InFlightSlot` is live** | Rejected at compile time (`E0505`, borrowed `'pool`) | Compiles silently across function boundary (UAF) |
+| **3. Reading output LLRs before `cudaEventSynchronize`** | Rejected at compile time (`E0599`, method absent) | Compiles silently (stale/corrupt LLRs) |
+| **4. Double-submitting a `PinnedSlot` to two CUDA streams** | Rejected at compile time (`E0382`, affine move) | Compiles silently (cross-stream race) |
+| **5. Destroying `ICudaEngine` while `IExecutionContext` lives** | Rejected at compile time (`E0505`, borrowed `'engine`) | Compiles silently (dangling engine ptr) |
+
+---
+
+## `unsafe`-Rust TCB Audit
+
+All raw CUDA runtime and TensorRT 10 FFI calls are strictly isolated in private `ffi.rs` modules with explicit `// SAFETY:` invariants. `borrow-phy-core` enforces `#![forbid(unsafe_code)]`.
+
+Verified automatically on every commit by [`scripts/audit_unsafe.py`](scripts/audit_unsafe.py):
+
+| Crate | Code LOC | `unsafe` LOC | `unsafe` Blocks | `unsafe` % | Policy |
+|---|---:|---:|---:|---:|---|
+| `zeph-iq` | 1,017 | 69 | 37 | 6.78% | `#![deny(unsafe_code)]` outside `ffi.rs` |
+| `clasp-rx` | 714 | 28 | 11 | 3.92% | `#![deny(unsafe_code)]` outside `ffi.rs` |
+| `borrow-phy-core` | 315 | **0** | **0** | **0.00%** | `#![forbid(unsafe_code)]` |
+| `borrow-phy-bench` | 432 | 6 | 2 | 1.39% | Optional `nvtx` feature only |
+| **TOTAL** | **2,478** | **103** | **50** | **4.16%** | **Budget: `< 300` LOC (PASS)** |
+
+---
+
+## Quickstart
+
+### 1. Local CPU Verification (`mock-gpu` Mode — Zero External Crate Downloads)
 ```bash
-# 1. Generate deterministic parity test vectors
-python3 sionna_model/export_neural_rx.py --mode synthetic --profile compact --out-dir sionna_model/test_vectors
+# Audit unsafe TCB footprint (< 300 LOC)
+python3 scripts/audit_unsafe.py
 
-# 2. Run all unit tests + compile_fail safety doctests
+# Run Clippy, all unit tests, and all 5 compile_fail safety doctests
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# 3. Run triple-buffered benchmark + numerical parity verification
+# Generate deterministic parity vectors & run triple-buffered benchmark
+python3 sionna_model/export_neural_rx.py --mode synthetic --profile compact --out-dir sionna_model/test_vectors
 cargo run --release -p borrow-phy-bench -- \
   --streams 3 --slots 5000 --numerology 2 \
   --parity-dir sionna_model/test_vectors
+
+# Build & run apples-to-apples C++17 reference baseline + bug-injection suite
+make -C crates/borrow-phy-core/cpp_baseline all
+./crates/borrow-phy-core/cpp_baseline/baseline_rx_mock --streams 3 --slots 5000 --numerology 2 --profile compact
 ```
 
-## GPU / TensorRT 10 Build (`cuda-trt` Mode)
-
-On an NVIDIA GPU host (Linux + CUDA 12+ + TensorRT 10+) or via the included Google Colab+ notebook (`notebooks/BorrowPHY_Colab_GPU_Pipeline.ipynb`):
+### 2. NVIDIA GPU / TensorRT 10 (`cuda-trt` Mode)
+Run on any Linux host with **CUDA 12+ & TensorRT 10+**, or click the **Open In Colab** badge above to run on a Colab+ **A100 / L4** GPU:
 
 ```bash
 # 1. Train Sionna PUSCH ResNet-2D neural receiver & export ONNX + parity vectors
 python3 sionna_model/export_neural_rx.py --mode sionna --profile compact --train-steps 200 --out-dir sionna_model/artifacts
 
-# 2. Compile FP16 TensorRT engine
+# 2. Compile TensorRT 10 FP16 engine
 trtexec --onnx=sionna_model/artifacts/neural_rx.onnx \
         --saveEngine=sionna_model/artifacts/neural_rx_fp16.engine \
         --fp16 --memPoolSize=workspace:2048MiB
 
-# 3. Build & run BorrowPHY against real CUDA + TensorRT 10
-cargo run --release --no-default-features --features cuda-trt -p borrow-phy-bench -- \
-  --streams 3 --slots 10000 --numerology 2 \
+# 3. Build & benchmark BorrowPHY Rust (`cuda-trt`) vs C++17 (`baseline_rx_cuda`)
+cargo build --release --no-default-features --features cuda-trt -p borrow-phy-bench
+make -C crates/borrow-phy-core/cpp_baseline cuda
+
+./target/release/borrow-phy-bench \
+  --streams 3 --slots 10000 --numerology 2 --profile compact \
   --engine sionna_model/artifacts/neural_rx_fp16.engine \
-  --parity-dir sionna_model/artifacts
+  --parity-dir sionna_model/artifacts \
+  --csv results/rust_vs_cpp_gpu_sweep.csv
 ```
 
-## Repository Layout
+---
 
-- `crates/zeph-iq/` — Zero-copy pinned host ring buffers, CUDA streams/events, typestate slots.
-- `crates/clasp-rx/` — RAII TensorRT 10 engine/context wrapper + C++17 shim (`cpp/trt_shim.cpp`).
-- `crates/borrow-phy-core/` — `#![forbid(unsafe_code)]` multi-stream pipeline, parity verifier, C++ baseline spec.
-- `crates/borrow-phy-bench/` — Latency/jitter/throughput benchmark harness + optional NVTX markers.
-- `sionna_model/` — NVIDIA Sionna ResNet-2D neural receiver training & ONNX/test-vector export.
-- `notebooks/` — Google Colab+ GPU execution & Google Drive sync notebook.
-- `docs/EXECUTION_PLAN.md` — Complete 16-week research & publication roadmap.
+## Repository Structure
+
+```text
+BorrowPHY/
+├── Cargo.toml                                  # Cargo workspace root & shared lints
+├── crates/
+│   ├── zeph-iq/                                # Zero-copy pinned SlotPool, SpscIndexRing, typestate DMA
+│   ├── clasp-rx/                               # RAII TensorRT 10 wrapper + minimal C++17 shim (`cpp/trt_shim.cpp`)
+│   ├── borrow-phy-core/                        # #![forbid(unsafe_code)] multi-stream pipeline, parity verifier, C++17 baseline
+│   └── borrow-phy-bench/                       # Latency percentiles, jitter, Mbps, deadline compliance, optional NVTX
+├── sionna_model/
+│   ├── export_neural_rx.py                     # Sionna 5G NR PUSCH ResNet-2D -> ONNX + binary parity vectors
+│   └── eval_bler_snr.py                        # Multi-SNR (-5 dB to +15 dB) BER/BLER parity sweep
+├── notebooks/
+│   └── BorrowPHY_Colab_GPU_Pipeline.ipynb      # End-to-end Colab+ A100/L4 GPU training & Rust-vs-C++ sweep
+├── scripts/
+│   ├── audit_unsafe.py                         # Automated unsafe-Rust TCB footprint & SAFETY-comment auditor
+│   └── plot_paper_figures.py                   # Markdown & LaTeX paper table generator from benchmark CSVs
+├── docs/
+│   └── EXECUTION_PLAN.md                       # 16-week research roadmap & NVIDIA 6G repo integration plan
+└── .github/workflows/ci.yml                    # Automated CI (unsafe audit, clippy, compile_fail, parity, C++)
+```
+
+---
+
+## Citation
+
+If you build upon BorrowPHY in academic work, please cite:
+
+```bibtex
+@software{borrowphy2026,
+  title   = {BorrowPHY: Memory-Safe, Zero-Copy Rust Runtime for NVIDIA Sionna Neural Receivers},
+  author  = {Kumar, Aniket},
+  year    = {2026},
+  url     = {https://github.com/DuhItzAniket/BorrowPHY},
+  version = {0.1.0-phase1}
+}
+```
+
+## Acknowledgments
+
+Developed as part of the **NVIDIA 6G Developers Program**, building on architectural patterns from [`NVlabs/sionna`](https://github.com/NVlabs/sionna), [`NVIDIA/aerial-framework`](https://github.com/NVIDIA/aerial-framework), and [`NVIDIA/aerial-cuda-accelerated-ran`](https://github.com/NVIDIA/aerial-cuda-accelerated-ran).
