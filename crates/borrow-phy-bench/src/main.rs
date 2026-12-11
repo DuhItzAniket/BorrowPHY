@@ -27,6 +27,7 @@ struct BenchArgs {
     engine_path: Option<PathBuf>,
     parity_dir: Option<PathBuf>,
     csv_path: Option<PathBuf>,
+    open_loop_period_us: Option<u64>,
 }
 
 impl Default for BenchArgs {
@@ -40,6 +41,7 @@ impl Default for BenchArgs {
             engine_path: None,
             parity_dir: None,
             csv_path: None,
+            open_loop_period_us: None,
         }
     }
 }
@@ -80,18 +82,24 @@ fn parse_args() -> Result<BenchArgs, String> {
                 let v = it.next().ok_or("missing value for --csv")?;
                 args.csv_path = Some(PathBuf::from(v));
             }
+            "--open-loop-us" => {
+                let v = it.next().ok_or("missing value for --open-loop-us")?;
+                args.open_loop_period_us =
+                    Some(v.parse().map_err(|_| format!("invalid --open-loop-us: {v}"))?);
+            }
             "--help" | "-h" => {
                 println!(
                     "BorrowPHY Benchmark Harness\n\
                      Options:\n  \
-                     --streams <N>        Concurrent CUDA streams (default: 3)\n  \
-                     --warmup <N>         Warmup slots before timing (default: 200)\n  \
-                     --slots <N>          Measured slots (default: 2000)\n  \
-                     --numerology <1|2>   5G NR numerology (1=500us, 2=250us; default: 1)\n  \
-                     --profile <name>     Grid profile: compact | 51rb | 273rb (default: compact)\n  \
-                     --engine <path>      TensorRT .engine file (required for cuda-trt)\n  \
-                     --parity-dir <dir>   Directory with iq_input.bin and llr_expected.bin\n  \
-                     --csv <path>         Append summary metrics as CSV row"
+                     --streams <N>         Concurrent CUDA streams (default: 3)\n  \
+                     --warmup <N>          Warmup slots before timing (default: 200)\n  \
+                     --slots <N>           Measured slots (default: 2000)\n  \
+                     --numerology <1|2>    5G NR numerology (1=500us, 2=250us; default: 1)\n  \
+                     --profile <name>      Grid profile: compact | 51rb | 273rb (default: compact)\n  \
+                     --engine <path>       TensorRT .engine file (required for cuda-trt)\n  \
+                     --parity-dir <dir>    Directory with iq_input.bin and llr_expected.bin\n  \
+                     --open-loop-us <us>   Paced open-loop slot arrival interval (real-time RAN mode)\n  \
+                     --csv <path>          Append summary metrics as CSV row"
                 );
                 std::process::exit(0);
             }
@@ -248,17 +256,43 @@ fn main() -> ExitCode {
     let wall_start = Instant::now();
     {
         let _nvtx = NvtxRange::push(b"borrowphy_measure\0");
-        for i in 0..args.measure_slots as u64 {
-            let seq = (args.warmup_slots as u64) + i;
-            match pipeline
-                .submit_slot(seq, |dst| dst.copy_from_slice(&template_iq))
-                .expect("measure submit")
-            {
-                SubmitOutcome::Enqueued => {}
-                SubmitOutcome::EnqueuedAndRetired(out) => {
-                    hist.record_ns(out.latency.as_nanos() as u64);
+        if let Some(period_us) = args.open_loop_period_us {
+            use std::time::Duration;
+            let period = Duration::from_micros(period_us);
+            for i in 0..args.measure_slots as u64 {
+                let target_arrival = wall_start + period.saturating_mul(i as u32);
+                while Instant::now() < target_arrival {
+                    // Drain completed GPU slots while pacing arrival cadence.
+                    let _ = pipeline.drain_ready(|out| {
+                        hist.record_ns(out.latency.as_nanos() as u64);
+                    });
+                    std::hint::spin_loop();
                 }
-                SubmitOutcome::FrameDropped { .. } => {}
+                let seq = (args.warmup_slots as u64) + i;
+                let _ = pipeline
+                    .try_submit_open_loop(
+                        seq,
+                        target_arrival,
+                        |dst| dst.copy_from_slice(&template_iq),
+                        |out| {
+                            hist.record_ns(out.latency.as_nanos() as u64);
+                        },
+                    )
+                    .expect("open-loop submit");
+            }
+        } else {
+            for i in 0..args.measure_slots as u64 {
+                let seq = (args.warmup_slots as u64) + i;
+                match pipeline
+                    .submit_slot(seq, |dst| dst.copy_from_slice(&template_iq))
+                    .expect("measure submit")
+                {
+                    SubmitOutcome::Enqueued => {}
+                    SubmitOutcome::EnqueuedAndRetired(out) => {
+                        hist.record_ns(out.latency.as_nanos() as u64);
+                    }
+                    SubmitOutcome::FrameDropped { .. } => {}
+                }
             }
         }
         pipeline

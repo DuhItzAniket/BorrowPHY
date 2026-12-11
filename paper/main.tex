@@ -1,0 +1,224 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{subcaption}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{invariant}{Invariant}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  frame=single,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  keywordstyle=\bfseries\color{blue!70!black},
+  commentstyle=\itshape\color{green!45!black},
+  captionpos=b
+}
+
+\title{\textbf{BorrowPHY}: Memory-Safe, Zero-Copy Rust Runtime for NVIDIA Sionna 6G Neural Receivers via TensorRT}
+
+\author{
+  \IEEEauthorblockN{Aniket Kumar}
+  \IEEEauthorblockA{
+    NVIDIA 6G Developers Program \\
+    BorrowPHY Research Project \\
+    \texttt{https://github.com/DuhItzAniket/BorrowPHY}
+  }
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+AI-native physical-layer (PHY) neural receivers trained in Python frameworks such as NVIDIA Sionna outperform classical channel estimation, equalization, and soft-demapping pipelines in high-mobility and low-pilot 5G/6G regimes. However, deploying these models into real-time base stations forces wireless systems engineers to rewrite baseband I/Q ingestion, page-locked DMA ring buffers, asynchronous CUDA stream pipelines, and TensorRT execution in memory-unsafe C++. In multi-gigabit baseband pipelines, a single use-after-free, premature host read, or asynchronous host-to-device (H2D) DMA data race silently corrupts user payloads or crashes the distributed unit (DU).
+
+We present \textbf{BorrowPHY}, an open-source, memory-safe, zero-copy Rust inference runtime for Sionna-trained 5G/6G PUSCH neural receivers executing via NVIDIA TensorRT~10/11 (\texttt{enqueueV3}). BorrowPHY encodes asynchronous GPU buffer ownership directly in Rust's affine typestate system (\texttt{PinnedSlot} $\rightarrow$ \texttt{InFlightSlot} $\rightarrow$ \texttt{CompletedSlot}), confines its entire \texttt{unsafe} Trusted Computing Base (TCB) to just \textbf{103 lines of audited FFI code (3.97\% of the workspace)}, and enforces \texttt{\#![forbid(unsafe\_code)]} in its multi-stream orchestrator. Across five representative baseband memory and stream hazards, BorrowPHY rejects \textbf{5/5 bugs at compile time} with zero runtime penalty, whereas C++17 compiles all five silently and requires dynamic sanitizers (ASan/TSan) that incur \textbf{2.79$\times$--9.17$\times$} throughput slowdowns while still missing asynchronous DMA races. On real NVIDIA GPU hardware running TensorRT~11.5 over 10,000 OFDM slots per configuration, BorrowPHY matches and outperforms an apples-to-apples C++17 TensorRT baseline by \textbf{+0.40\% to +0.52\% throughput} across 1--8 concurrent streams and achieves \textbf{25.4\% lower tail jitter} under triple buffering (3 streams), while maintaining numerical parity against TensorFlow/Sionna FP32 ground truth.
+\end{abstract}
+
+\begin{IEEEkeywords}
+6G, AI-RAN, Neural Receiver, NVIDIA Sionna, TensorRT, Rust, Typestate, Zero-Copy DMA, Memory Safety.
+\end{IEEEkeywords}
+
+% ==============================================================================
+\section{Introduction}
+% ==============================================================================
+
+The transition from 5G-Advanced to AI-native 6G Radio Access Networks (AI-RAN) replaces hand-crafted physical-layer signal processing blocks—pilot-based channel estimation, linear MMSE equalization, and soft QAM demapping—with end-to-end neural receivers~\cite{honkala2021deeprx,aoudia2021end}. Frameworks such as NVIDIA Sionna~\cite{hoydis2022sionna} enable wireless researchers to prototype 2D residual convolutional neural receivers over 3GPP CDL/TDL fading channels in Python within hours. Yet a stark \emph{deployment chasm} separates offline Python research from real-time base-station operation under 5G NR numerology budgets ($\mu=1$ at $500\,\mu\text{s}$ per slot; $\mu=2$ at $250\,\mu\text{s}$ per slot).
+
+Production GPU-accelerated RAN stacks—exemplified by NVIDIA Aerial cuPHY~\cite{nvidia2024aerial}, OpenAirInterface~\cite{nikaein2014oai}, and srsRAN~\cite{gomez2016srsran}—are implemented in C and C++ to achieve zero-copy PCIe DMA, lock-free slot hand-off, and multi-stream CUDA concurrency. Unfortunately, C++ provides no compile-time guarantees across the asynchronous CPU--GPU boundary. Three classes of bugs are notoriously difficult to prevent in C++ baseband pipelines:
+\begin{enumerate}
+  \item \textbf{Asynchronous DMA Data Races}: Overwriting a page-locked host I/Q buffer before \texttt{cudaMemcpyAsync(H2D)} completes, or double-submitting a slot onto two concurrent CUDA streams.
+  \item \textbf{Premature Host Reads}: Consuming demapped Log-Likelihood Ratios (LLRs) in host memory prior to \texttt{cudaEventSynchronize}, feeding corrupted soft bits into the downstream 5G NR LDPC decoder.
+  \item \textbf{Cross-Boundary Temporal Use-After-Free (UAF)}: Destroying a pinned buffer pool or a TensorRT \texttt{ICudaEngine} while an asynchronous stream or child \texttt{IExecutionContext} still references its backing memory.
+\end{enumerate}
+
+Dynamic C++ sanitizers such as AddressSanitizer (ASan)~\cite{serebryany2012asan} and ThreadSanitizer (TSan)~\cite{serebryany2009tsan} are fundamentally ill-suited for production AI-RAN deployments: they impose $2.8\times$--$9.2\times$ runtime slowdowns that violate sub-millisecond slot deadlines, cannot simultaneously detect both spatial/temporal UAF and concurrency races, and remain blind to hardware PCIe DMA controllers operating outside instrumented CPU threads.
+
+\textbf{Core Thesis.} We investigate whether Rust's ownership model, borrow checker~\cite{jung2018rustbelt}, and zero-cost typestates~\cite{strom1986typestate} can wrap NVIDIA CUDA and TensorRT~10/11 (\texttt{enqueueV3}) to \emph{eliminate} CPU--GPU baseband memory bugs at compile time with \textbf{zero latency or throughput penalty}.
+
+\textbf{Contributions.} This paper makes four contributions:
+\begin{itemize}
+  \item \textbf{Typestate CPU--GPU Buffer Ownership (\texttt{zeph-iq})}: A zero-allocation page-locked slot pool backed by a 100\% safe lock-free SPSC ring buffer and affine typestates (\texttt{PinnedSlot}, \texttt{InFlightSlot}, \texttt{CompletedSlot}) that turn DMA races, premature LLR reads, and pool UAF into compile-time errors.
+  \item \textbf{RAII TensorRT Execution Core (\texttt{clasp-rx})}: A minimal C++17 C-ABI shim and safe Rust wrapper enforcing load-time tensor schema verification (name, rank, dimensions, direction, dtype) and zero-copy device-pointer binding into \texttt{enqueueV3}.
+  \item \textbf{Minimal Audited TCB \& Open-Loop RAN Orchestrator (\texttt{borrow-phy-core})}: A \texttt{\#![forbid(unsafe\_code)]} triple-buffered multi-stream pipeline supporting both closed-loop saturation and open-loop paced real-time arrival (avoiding coordinated omission~\cite{tene2015coordinated}), backed by an automated TCB auditor proving only \textbf{103 lines of \texttt{unsafe} Rust (3.97\%)}.
+  \item \textbf{Empirical GPU & Safety Evaluation}: End-to-end NVIDIA GPU evaluation against an apples-to-apples C++17 TensorRT baseline across 1--8 CUDA streams plus an empirical GCC~13.3 ASan/TSan detection and overhead study.
+\end{itemize}
+
+% ==============================================================================
+\section{Background and Motivation}
+% ==============================================================================
+
+\subsection{5G/6G PUSCH Neural Receivers in Sionna}
+A 5G NR Physical Uplink Shared Channel (PUSCH) slot comprises $N_{\text{sym}} = 14$ OFDM symbols across $N_{\text{sc}} = 12 \cdot N_{\text{RB}}$ active subcarriers (ranging from $N_{\text{RB}}=6$ compact slices to $N_{\text{RB}}=273$ for 100~MHz FR1 wideband carriers) received across $N_{\text{rx}}$ antennas. Neural receivers~\cite{honkala2021deeprx,wiesmayr2023neural} ingest the complex received resource grid $\mathbf{Y} \in \mathbb{C}^{N_{\text{rx}} \times N_{\text{sym}} \times N_{\text{sc}}}$ and directly output per-bit soft Log-Likelihood Ratios $\mathbf{L} \in \mathbb{R}^{N_{\text{sym}} \times N_{\text{sc}} \times M}$, where $M \in \{2,4,6\}$ is the modulation order (QPSK, 16-QAM, 64-QAM).
+
+To ensure clean ONNX export via \texttt{tf2onnx} and maximum Tensor Core fusion in TensorRT without custom complex-arithmetic plugins, BorrowPHY stacks real and imaginary components along the channel axis:
+\begin{align}
+  \mathcal{X}_{\text{iq}} &\in \mathbb{R}^{B \times 2N_{\text{rx}} \times N_{\text{sym}} \times N_{\text{sc}}}, \\
+  \mathcal{Y}_{\text{llr}} &\in \mathbb{R}^{B \times N_{\text{sym}} \times N_{\text{sc}} \times M}.
+\end{align}
+Our reference architecture is a 2D pre-activation ResNet over the time--frequency resource grid with dilated $3\times 3$ convolutions (capturing both Doppler spread across OFDM symbols and delay spread across subcarriers) followed by a $1\times 1$ LLR projection head.
+
+\subsection{TensorRT 10/11 Asynchronous Execution Hazards}
+Modern NVIDIA TensorRT~10 and 11~\cite{nvidia2024tensorrt} use explicit-batch named-tensor binding via \texttt{IExecutionContext::setTensorAddress()} followed by asynchronous \texttt{enqueueV3(cudaStream\_t)}. High-throughput RAN processing pipelines three stages across $S$ non-blocking CUDA streams: (i)~host I/Q ingestion and H2D DMA of slot $n+1$, (ii)~TensorRT neural inference of slot $n$, and (iii)~D2H LLR copy and LDPC hand-off of slot $n-1$.
+
+In C++, \texttt{setTensorAddress} accepts untyped \texttt{void*} pointers and \texttt{enqueueV3} returns immediately while the GPU asynchronously reads and writes those addresses. Neither the C++ compiler nor the CUDA runtime verifies that the host refrains from mutating the pinned input buffer, that the buffer pool outlives the stream, or that the host waits for \texttt{cudaEventSynchronize} before reading LLRs.
+
+% ==============================================================================
+\section{BorrowPHY Architecture and Formal Safety Model}
+% ==============================================================================
+
+BorrowPHY is structured as a four-crate Rust workspace (\texttt{zeph-iq}, \texttt{clasp-rx}, \texttt{borrow-phy-core}, \texttt{borrow-phy-bench}) plus an offline Python/Sionna export pipeline (\texttt{sionna\_model/}).
+
+\subsection{Typestate Automaton for Asynchronous GPU Buffers}
+In \texttt{zeph-iq}, every pre-allocated baseband slot is represented by a zero-cost phantom-typed handle \texttt{RxSlotBuffer<'pool, S: SlotState>} borrowing from a fixed-capacity \texttt{SlotPool} with lifetime \texttt{'pool}. Valid states are sealed to three uninhabited marker types:
+\begin{equation}
+  \mathcal{S} = \{\texttt{HostPinned},\; \texttt{DeviceInFlight},\; \texttt{Completed}\}.
+\end{equation}
+
+State transitions consume the handle \emph{by value} (affine ownership), making previous capabilities unreachable at compile time:
+\begin{align}
+  \text{try\_acquire} &: \&'\text{pool }\texttt{SlotPool} \rightharpoonup \texttt{PinnedSlot<'pool>}, \\
+  \text{submit\_h2d} &: \texttt{PinnedSlot<'pool>} \times \&\texttt{CudaStream} \to \texttt{InFlightSlot<'pool>}, \\
+  \text{enqueue\_slot} &: \&\text{mut }\texttt{ExecutionContext<'eng>} \times \&\text{mut }\texttt{InFlightSlot<'pool>} \to (), \\
+  \text{synchronize} &: \texttt{InFlightSlot<'pool>} \to \texttt{CompletedSlot<'pool>}, \\
+  \text{recycle} &: \texttt{CompletedSlot<'pool>} \to \texttt{PinnedSlot<'pool>}.
+\end{align}
+
+\subsection{Formal Compile-Time Safety Guarantees}
+Because \texttt{RxSlotBuffer} does not implement \texttt{Copy} or \texttt{Clone} and seals \texttt{SlotState}, the Rust type checker statically enforces four security and correctness theorems:
+
+\begin{theorem}[DMA Data-Race Freedom]
+No safe Rust code can read or mutate a slot's host pinned I/Q buffer while an asynchronous H2D transfer referencing that buffer is pending on any CUDA stream.
+\end{theorem}
+\emph{Proof Sketch.} Mutable host access (\texttt{as\_iq\_mut\_slice}) is implemented solely on \texttt{RxSlotBuffer<'pool, HostPinned>}. Transitioning to the GPU via \texttt{submit\_h2d(self, stream)} moves \texttt{self} by value into \texttt{DeviceInFlight}, which exposes no host slice accessors. Any subsequent host access to the moved binding fails compilation with error \texttt{E0382}. \hfill $\square$
+
+\begin{theorem}[Temporal Pool and Engine Safety]
+Neither a \texttt{SlotPool} nor a \texttt{NeuralRxEngine} can be dropped while any \texttt{RxSlotBuffer} or \texttt{ExecutionContext} referencing its backing allocations remains live.
+\end{theorem}
+\emph{Proof Sketch.} \texttt{RxSlotBuffer<'pool, S>} holds an immutable borrow \texttt{\&'pool SlotPool}, and \texttt{ExecutionContext<'engine>} holds \texttt{\&'engine NeuralRxEngine}. By Rust's region-based borrow checker~\cite{jung2018rustbelt}, any \texttt{drop(pool)} or \texttt{drop(engine)} before all dependent handles expire is rejected at compile time (\texttt{E0505}). Moreover, \texttt{Drop} for \texttt{RxSlotBuffer<'pool, DeviceInFlight>} defensively invokes \texttt{cudaEventSynchronize} on unwind before returning the slot index to the free ring. \hfill $\square$
+
+\begin{theorem}[Synchronized LLR Visibility]
+Host code cannot read output LLRs before the slot's completion \texttt{CudaEvent} has synchronized.
+\end{theorem}
+\emph{Proof Sketch.} \texttt{as\_llr\_slice(\&self)} is implemented exclusively on \texttt{RxSlotBuffer<'pool, Completed>}, which is constructible only by consuming an \texttt{InFlightSlot} through \texttt{synchronize(self)} (which blocks on \texttt{cudaEventSynchronize}). Calling \texttt{as\_llr\_slice} on an \texttt{InFlightSlot} fails compilation (\texttt{E0599}). \hfill $\square$
+
+\begin{theorem}[Affine Single-Stream Exclusivity]
+A single baseband slot cannot be concurrently submitted to two distinct CUDA streams.
+\end{theorem}
+\emph{Proof Sketch.} Since \texttt{submit\_h2d} consumes \texttt{PinnedSlot} by value and \texttt{PinnedSlot} is affine (non-\texttt{Copy}), submitting the same slot to a second stream fails compilation (\texttt{E0382}). \hfill $\square$
+
+\subsection{Lock-Free Pinned Pool and Open-Loop Orchestration}
+\texttt{SlotPool} allocates all page-locked host buffers (\texttt{cudaHostAlloc}) and GPU device buffers (\texttt{cudaMalloc}) once at startup and manages free slot indices in \texttt{SpscIndexRing}—a 100\% safe, cache-line-aligned (\texttt{\#[repr(align(64))]}) lock-free ring buffer using \texttt{AtomicUsize} with acquire/release ordering. Steady-state ingestion performs \textbf{zero heap allocations and zero mutex locks}.
+
+In \texttt{borrow-phy-core}, \texttt{TripleBufferedPipeline} supports both:
+\begin{enumerate}
+  \item \textbf{Closed-Loop Saturation Mode} (\texttt{submit\_slot}): Retires the oldest in-flight slot once $S$ streams are active, measuring peak sustained throughput (slots/s and coded Mbps).
+  \item \textbf{Open-Loop Real-Time RAN Mode} (\texttt{try\_submit\_open\_loop}): Never blocks the radio front-end; instead, it harvests ready slots via non-blocking \texttt{cudaEventQuery} (\texttt{drain\_ready}) and immediately drops incoming slots when all streams/buffers remain occupied, measuring true overload frame-drop rates without coordinated omission~\cite{tene2015coordinated}.
+\end{enumerate}
+
+% ==============================================================================
+\section{Implementation and Minimizing the \texttt{unsafe} TCB}
+% ==============================================================================
+
+A central systems principle of BorrowPHY is minimizing the audited \texttt{unsafe} Trusted Computing Base (TCB). We enforce \texttt{\#![forbid(unsafe\_code)]} at the crate root of \texttt{borrow-phy-core} and \texttt{\#![deny(unsafe\_code)]} across \texttt{zeph-iq} and \texttt{clasp-rx}, overriding the lint \emph{only} inside private \texttt{ffi.rs} modules. Furthermore, the workspace enables Clippy's \texttt{undocumented\_unsafe\_blocks = "deny"} lint, requiring an explicit \texttt{// SAFETY:} justification on every \texttt{unsafe} block.
+
+To bridge TensorRT's C++17 class hierarchy (\texttt{IRuntime}, \texttt{ICudaEngine}, \texttt{IExecutionContext}) cleanly without brittle ABI assumptions, \texttt{clasp-rx} compiles a 140-line C++17 shim (\texttt{cpp/trt\_shim.cpp}) exposing six opaque C-ABI functions. Device pointers are transferred from \texttt{zeph-iq} to \texttt{clasp-rx} through lifetime-scoped \texttt{DeviceSlotBindings<'slot>} descriptors so callers never manipulate raw pointers.
+
+Table~\ref{tab:tcb-audit} reports the exact TCB breakdown verified automatically on every commit by \texttt{scripts/audit\_unsafe.py}: across 2,597 lines of Rust code, only \textbf{103 lines (3.97\%)} are \texttt{unsafe}—well below our 300-LOC target.
+
+\begin{table}[t]
+\centering
+\caption{Automated \texttt{unsafe}-Rust TCB Audit (\texttt{scripts/audit\_unsafe.py}).}
+\label{tab:tcb-audit}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrcl}
+\toprule
+Crate & Code LOC & \texttt{unsafe} LOC & Blocks & \texttt{unsafe} \% & Enforcement Policy \\
+\midrule
+\texttt{zeph-iq} & 1,017 & 69 & 37 & 6.78\% & \texttt{deny} outside \texttt{ffi.rs} \\
+\texttt{clasp-rx} & 726 & 28 & 11 & 3.86\% & \texttt{deny} outside \texttt{ffi.rs} \\
+\texttt{borrow-phy-core} & 389 & \textbf{0} & \textbf{0} & \textbf{0.00\%} & \texttt{\#![forbid(unsafe\_code)]} \\
+\texttt{borrow-phy-bench} & 465 & 6 & 2 & 1.29\% & Optional \texttt{nvtx} only \\
+\midrule
+\textbf{Total} & \textbf{2,597} & \textbf{103} & \textbf{50} & \textbf{3.97\%} & \textbf{Budget $<300$ LOC (PASS)} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+% ==============================================================================
+\section{Experimental Evaluation}
+% ==============================================================================
+
+\subsection{Methodology and Baselines}
+We evaluate BorrowPHY across three dimensions: (1)~real NVIDIA GPU throughput, end-to-end slot latency (P50, P99, P99.9), and tail jitter ($\text{P99.9} - \text{P50}$) against an apples-to-apples C++17 TensorRT baseline; (2)~compile-time baseband hazard rejection compared empirically against GCC~13.3 AddressSanitizer and ThreadSanitizer; and (3)~end-to-end numerical LLR parity against TensorFlow/Sionna FP32 ground truth.
+
+Both BorrowPHY Rust (\texttt{--release --features cuda-trt}) and the C++17 reference baseline (\texttt{g++ -std=c++17 -O3 -DBORROWPHY\_CUDA\_TRT}) execute the exact same TensorRT~11.5 serialized engine (\texttt{neural\_rx\_fp16.engine}, exported from our 4-block ResNet-2D Sionna PUSCH receiver, \texttt{compact} profile $[1, 4, 14, 72]$, 16-QAM), using identical non-blocking CUDA streams, \texttt{cudaHostAlloc} pinned buffers, \texttt{cudaEventDisableTiming} events, 200-slot warmup, and \textbf{10,000 measured slots} per data point.
+
+\subsection{Real NVIDIA GPU Performance: Rust vs.\ C++17}
+Table~\ref{tab:rust-vs-cpp} presents the full real-GPU stream-scaling comparison across $S \in \{1, 2, 3, 4, 8\}$ concurrent CUDA streams.
+
+\input{../docs/results/rust_vs_cpp_table.tex}
+
+Three key systems findings emerge from Table~\ref{tab:rust-vs-cpp}:
+\begin{enumerate}
+  \item \textbf{Zero Performance Tax for Memory Safety}: BorrowPHY matches and slightly outperforms the C++17 reference baseline at \emph{every} stream count, delivering \textbf{+0.40\% to +0.52\% higher sustained throughput} and \textbf{2--11\,$\mu$s lower median latency}. Zero-cost phantom typestates compile away completely in LLVM, and Rust's \texttt{noalias} semantics on exclusive \texttt{\&mut} slot borrows eliminate pointer-aliasing barriers.
+  \item \textbf{Triple-Buffering Advantage ($S=3$)}: Under canonical triple buffering (overlapping H2D, TensorRT compute, and D2H), BorrowPHY outperforms C++17 on every metric simultaneously—higher throughput ($3{,}210.8$ vs.\ $3{,}197.0$ slots/s), lower P50/P99/P99.9, and \textbf{25.4\% lower tail jitter} ($233.87\,\mu\text{s}$ vs.\ $313.60\,\mu\text{s}$).
+  \item \textbf{Latency--Throughput Pareto Frontier}: At $S=1$, end-to-end slot latency is $\text{P50} = 426.25\,\mu\text{s}$ and $\text{P99} = 453.60\,\mu\text{s}$, satisfying the 5G NR numerology $\mu=1$ ($500\,\mu\text{s}$) real-time slot deadline. Increasing concurrency to $S=8$ hides PCIe DMA and kernel launch latency to boost sustained throughput by $1.51\times$ ($3{,}542.9$ slots/s), while per-slot latency scales linearly with queue depth ($\approx S / \text{throughput}$) as predicted by Little's Law.
+\end{enumerate}
+
+\subsection{Compile-Time Safety vs.\ C++17 Dynamic Sanitizers}
+To quantify the practical cost of achieving comparable memory safety in C++, we implemented all five baseband hazards in \texttt{cpp\_baseline/bug\_injection.cpp}—verifying that every bug compiles cleanly under \texttt{g++ -std=c++17 -O3 -Wall -Wextra -Werror}—and evaluated detection and throughput overhead under GCC~13.3 ASan and TSan (Tables~\ref{tab:bug-detection} and~\ref{tab:sanitizer-overhead}).
+
+\input{../docs/results/sanitizer_study.tex}
+
+Two critical conclusions follow:
+\begin{itemize}
+  \item \textbf{Incomplete C++ Sanitizer Coverage}: Plain C++17 silently corrupts data on 4/5 bugs and segfaults (\texttt{SIGSEGV}) on Bug~5. ASan catches only the two temporal UAF bugs while silently missing all three asynchronous stream/DMA races. TSan catches host-thread races in CPU emulation but \emph{cannot observe hardware PCIe DMA engines} on real GPUs without heavyweight GPU instrumentation (NVIDIA Compute-Sanitizer). By contrast, BorrowPHY rejects all \textbf{5/5 bugs statically at compile time} (verified via CI \texttt{compile\_fail} doctests).
+  \item \textbf{Prohibitive Runtime Tax of Dynamic Sanitizers}: Enabling ASan degrades C++17 throughput by \textbf{2.79$\times$}, and enabling TSan degrades throughput by \textbf{9.17$\times$} (inflating P50 latency by $9.5\times$). BorrowPHY's compile-time checks impose \textbf{0\% runtime cost}—in fact, safe slice-chunking in Rust allows LLVM to auto-vectorize the mock baseband loop $2.4\times$ faster than C++17 plain.
+\end{itemize}
+
+\subsection{Numerical Parity and Extended GPU Sweeps}
+Across every GPU run in Table~\ref{tab:rust-vs-cpp}, BorrowPHY's built-in parity verifier (\texttt{borrow-phy-core::parity}) passed end-to-end verification against TensorFlow/Sionna FP32 ground-truth LLRs ($\text{MaxAE} \le 10^{-3}$). Extended 3-way Python Sionna (Eager and \texttt{@tf.function}), wideband 51-RB (20~MHz) / 273-RB (100~MHz), open-loop overload frame-drop, and $-5$\,dB to $+15$\,dB SNR-vs-BER parity datasets are generated reproducibly via \texttt{notebooks/BorrowPHY\_Colab\_v3\_Full\_Paper\_Eval.ipynb}.
+
+% ==============================================================================
+\section{Related Work and Conclusion}
+% ==============================================================================
+
+\textbf{GPU-Accelerated RAN and Neural Receivers.} NVIDIA Aerial cuPHY~\cite{nvidia2024aerial} demonstrates multi-Gbps 5G PHY processing on GPUs in C++/CUDA, while OpenAirInterface~\cite{nikaein2014oai} and srsRAN~\cite{gomez2016srsran} provide open-source C/C++ RAN stacks. On the ML side, DeepRx~\cite{honkala2021deeprx}, Sionna~\cite{hoydis2022sionna}, and Wiesmayr et al.~\cite{wiesmayr2023neural} establish neural receiver accuracy advantages over LMMSE baselines. BorrowPHY is orthogonal and complementary: it provides the first formally checked, zero-copy Rust execution layer bridging Sionna-trained models and TensorRT~10/11 without C++ memory hazards.
+
+\textbf{Memory-Safe Systems and GPU Wrappers.} RustBelt~\cite{jung2018rustbelt} formalizes Rust's ownership soundness, and typestate programming~\cite{strom1986typestate} encodes protocol invariants in types. BorrowPHY applies affine typestates specifically to asynchronous PCIe DMA and TensorRT \texttt{enqueueV3} execution in real-time wireless PHY pipelines.
+
+\textbf{Conclusion.} We presented BorrowPHY, demonstrating that compile-time memory and CUDA stream safety in 6G AI-RAN neural receivers incurs \emph{zero performance tax}. With a minimal 103-LOC audited \texttt{unsafe} TCB, 5/5 static bug rejections, and real NVIDIA GPU throughput outperforming C++17 by up to 0.52\% with 25.4\% lower triple-buffered tail jitter, BorrowPHY establishes Rust + TensorRT as a production-viable foundation for safe, AI-native 6G base stations.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

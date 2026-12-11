@@ -47,6 +47,13 @@ PROFILES = {
         "num_subcarriers": 612,
         "bits_per_symbol": 4,  # 16-QAM
     },
+    "273rb": {
+        "batch_size": 1,
+        "num_rx_ant": 4,
+        "num_ofdm_symbols": 14,
+        "num_subcarriers": 3276,
+        "bits_per_symbol": 6,  # 64-QAM
+    },
 }
 
 

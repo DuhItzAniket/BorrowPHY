@@ -1,0 +1,6 @@
+bug_id,bug_name,borrowphy_rust,cpp_plain,cpp_asan,cpp_tsan
+1,Concurrent H2D write race,Rejected (Compile-Time),MISSED (Silent),MISSED (Silent),Caught (Runtime)
+2,SlotPool use-after-free,Rejected (Compile-Time),MISSED (Silent),Caught (Runtime),Caught (Runtime)
+3,Premature LLR read race,Rejected (Compile-Time),MISSED (Silent),MISSED (Silent),Caught (Runtime)
+4,Double-stream submit race,Rejected (Compile-Time),MISSED (Silent),MISSED (Silent),Caught (Runtime)
+5,ICudaEngine use-after-free,Rejected (Compile-Time),Crash (exit -11),Caught (Runtime),Caught (Runtime)

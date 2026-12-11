@@ -225,6 +225,76 @@ impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
         }
     }
 
+    /// Non-blocking harvest of all oldest in-flight slots whose CUDA events have already
+    /// completed (`cudaEventQuery == cudaSuccess`), invoking `on_complete` for each.
+    ///
+    /// Returns the number of slots retired without blocking.
+    pub fn drain_ready<F>(&mut self, mut on_complete: F) -> Result<usize, PipelineError>
+    where
+        F: FnMut(CompletedOutput<'pool>),
+    {
+        let mut count = 0usize;
+        while let Some(front) = self.in_flight.front() {
+            if !front.slot.is_ready() {
+                break;
+            }
+            let out = self.retire_oldest()?;
+            on_complete(out);
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// Open-loop real-time RAN slot ingestion (avoids coordinated omission).
+    ///
+    /// Unlike [`Self::submit_slot`], this method NEVER blocks waiting for the GPU.
+    /// It first harvests any already-completed slots via [`Self::drain_ready`]. If all
+    /// streams or pinned pool slots remain busy, the incoming frame is immediately dropped
+    /// (`SubmitOutcome::FrameDropped`) so the caller can measure exact overload drop rates.
+    pub fn try_submit_open_loop<F, C>(
+        &mut self,
+        seq: u64,
+        scheduled_arrival: Instant,
+        fill_iq: F,
+        on_complete: C,
+    ) -> Result<SubmitOutcome<'pool>, PipelineError>
+    where
+        F: FnOnce(&mut [f32]),
+        C: FnMut(CompletedOutput<'pool>),
+    {
+        self.drain_ready(on_complete)?;
+
+        if self.in_flight.len() >= self.streams.len() {
+            self.frames_dropped += 1;
+            return Ok(SubmitOutcome::FrameDropped { seq });
+        }
+
+        let Some(mut pinned) = self.pool.try_acquire() else {
+            self.frames_dropped += 1;
+            return Ok(SubmitOutcome::FrameDropped { seq });
+        };
+
+        pinned.set_seq(seq);
+        fill_iq(pinned.as_iq_mut_slice());
+
+        let stream_idx = self.next_stream;
+        self.next_stream = (self.next_stream + 1) % self.streams.len();
+        let stream = &self.streams[stream_idx];
+        let ctx = &mut self.contexts[stream_idx];
+
+        let mut in_flight = pinned.submit_h2d(stream)?;
+        ctx.enqueue_slot(&mut in_flight, stream)?;
+        in_flight.enqueue_d2h(stream)?;
+
+        self.in_flight.push_back(InFlightEntry {
+            slot: in_flight,
+            submitted_at: scheduled_arrival,
+            stream_idx,
+        });
+        self.frames_submitted += 1;
+        Ok(SubmitOutcome::Enqueued)
+    }
+
     /// Synchronize and retire the oldest in-flight slot, if any.
     pub fn poll_retire(&mut self) -> Result<Option<CompletedOutput<'pool>>, PipelineError> {
         if self.in_flight.is_empty() {

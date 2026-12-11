@@ -7,9 +7,9 @@
 [![CI](https://github.com/DuhItzAniket/BorrowPHY/actions/workflows/ci.yml/badge.svg)](https://github.com/DuhItzAniket/BorrowPHY/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021%20%7C%20MSRV%201.75-orange?logo=rust)](https://www.rust-lang.org/)
 [![CUDA / TensorRT](https://img.shields.io/badge/NVIDIA-CUDA%2012%2B%20%7C%20TensorRT%2010-76B900?logo=nvidia)](https://developer.nvidia.com/tensorrt)
-[![Unsafe TCB](https://img.shields.io/badge/unsafe%20TCB-103%20LOC%20(4.16%25)-brightgreen)](#unsafe-rust-tcb-audit)
+[![Unsafe TCB](https://img.shields.io/badge/unsafe%20TCB-103%20LOC%20(3.97%25)-brightgreen)](#unsafe-rust-tcb-audit)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/DuhItzAniket/BorrowPHY/blob/main/notebooks/BorrowPHY_Colab_GPU_Pipeline.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/DuhItzAniket/BorrowPHY/blob/main/notebooks/BorrowPHY_Colab_v3_Full_Paper_Eval.ipynb)
 
 *Eliminating C++ Baseband Memory & Stream Data-Race Bugs in GPU-Accelerated 6G AI-RAN Physical-Layer Pipelines*
 
@@ -21,7 +21,7 @@
 
 Neural receivers trained in **NVIDIA Sionna** jointly replace classical channel estimation, equalization, and soft demapping with a single deep neural network, outperforming traditional 5G/6G receivers in high-mobility and low-pilot regimes. Deploying them into real-time base stations, however, forces teams to rewrite I/Q ingestion, pinned DMA ring buffers, CUDA stream orchestration, and TensorRT execution in memory-unsafe C++ — where a single use-after-free, buffer overrun, or asynchronous DMA race can silently corrupt adjacent user payloads or crash the radio unit.
 
-**BorrowPHY** is an academic research prototype targeting **USENIX ATC / IEEE ICMLCN / IEEE Wireless Communications Letters** (developed within the **NVIDIA 6G Developers Program**). It proves that Rust's ownership model, borrow checker, and zero-cost typestates can wrap **NVIDIA CUDA 12+** and **TensorRT 10 (`enqueueV3`)** with **zero-copy DMA efficiency**, **zero steady-state heap allocations**, and **compile-time elimination of asynchronous CPU–GPU memory bugs**.
+**BorrowPHY** is an academic research prototype targeting **USENIX ATC / IEEE ICMLCN / IEEE Wireless Communications Letters** (developed within the **NVIDIA 6G Developers Program**). It proves that Rust's ownership model, borrow checker, and zero-cost typestates can wrap **NVIDIA CUDA 12+** and **TensorRT 10/11 (`enqueueV3`)** with **zero-copy DMA efficiency**, **zero steady-state heap allocations**, and **compile-time elimination of asynchronous CPU–GPU memory bugs**.
 
 ---
 
@@ -32,7 +32,7 @@ flowchart LR
     subgraph Offline["1. Offline Training & Export (Python / Sionna)"]
         Sionna["NVIDIA Sionna\n5G NR PUSCH ResNet-2D\n[B, 2*N_rx, N_sym, N_sc]"]
         ONNX["tf2onnx (Opset 17)\nneural_rx.onnx"]
-        TRTPlan["trtexec --fp16\nneural_rx_fp16.engine"]
+        TRTPlan["trtexec\nneural_rx_fp16.engine"]
         Sionna --> ONNX --> TRTPlan
     end
 
@@ -54,7 +54,7 @@ flowchart LR
     end
 
     subgraph Core["4. crates/borrow-phy-core (#![forbid(unsafe_code)])"]
-        Pipe["TripleBufferedPipeline\nIngest N+1 | Infer N | D2H N-1\n(1, 2, 3, 4, 8 Concurrent CUDA Streams)"]
+        Pipe["TripleBufferedPipeline\nClosed-Loop Saturation & Open-Loop RAN\n(1, 2, 3, 4, 8 Concurrent CUDA Streams)"]
         Parity["Numerical Parity Verifier\nMAE / MaxAE / RMSE / Sign Parity"]
     end
 
@@ -87,33 +87,35 @@ stateDiagram-v2
     Completed --> [*]: drop() -> SpscIndexRing
 ```
 
-### Compile-Time Safety vs. C++17 Baseline
+### Empirical Safety & Sanitizer Overhead Study (GCC 13.3 ASan / TSan)
 
-All 5 safety invariants below are enforced as automated `compile_fail` doctests in CI, compared directly against [crates/borrow-phy-core/cpp_baseline/bug_injection.cpp](crates/borrow-phy-core/cpp_baseline/bug_injection.cpp):
+Verified automatically by [`scripts/run_sanitizer_study.py`](scripts/run_sanitizer_study.py) against all 5 baseband memory/stream hazards in [`bug_injection.cpp`](crates/borrow-phy-core/cpp_baseline/bug_injection.cpp):
 
-| Baseband Memory / Stream Bug | BorrowPHY (Safe Rust) | C++17 (`-Wall -Wextra -Werror`) |
-|---|---|---|
-| **1. Concurrent host write while H2D DMA is in flight** | Rejected at compile time (`E0382`, moved value) | Compiles silently (silent data race) |
-| **2. Dropping `SlotPool` while an `InFlightSlot` is live** | Rejected at compile time (`E0505`, borrowed `'pool`) | Compiles silently across function boundary (UAF) |
-| **3. Reading output LLRs before `cudaEventSynchronize`** | Rejected at compile time (`E0599`, method absent) | Compiles silently (stale/corrupt LLRs) |
-| **4. Double-submitting a `PinnedSlot` to two CUDA streams** | Rejected at compile time (`E0382`, affine move) | Compiles silently (cross-stream race) |
-| **5. Destroying `ICudaEngine` while `IExecutionContext` lives** | Rejected at compile time (`E0505`, borrowed `'engine`) | Compiles silently (dangling engine ptr) |
+| # | Baseband Hazard | BorrowPHY (Safe Rust) | C++17 (`-O3 -Werror`) | C++17 + ASan (`2.79×` slower) | C++17 + TSan (`9.17×` slower) |
+|---:|---|---|---|---|---|
+| 1 | Concurrent H2D write race | **Rejected (Compile-Time)** | MISSED (Silent) | MISSED (Silent) | Caught (Runtime*) |
+| 2 | `SlotPool` use-after-free | **Rejected (Compile-Time)** | MISSED (Silent) | Caught (Runtime) | Caught (Runtime) |
+| 3 | Premature LLR read race | **Rejected (Compile-Time)** | MISSED (Silent) | MISSED (Silent) | Caught (Runtime*) |
+| 4 | Double-stream submit race | **Rejected (Compile-Time)** | MISSED (Silent) | MISSED (Silent) | Caught (Runtime*) |
+| 5 | `ICudaEngine` use-after-free | **Rejected (Compile-Time)** | Crash (`SIGSEGV`) | Caught (Runtime) | Caught (Runtime) |
+
+*\*TSan detects host-thread races only; hardware PCIe DMA controllers operate outside CPU thread instrumentation and bypass both ASan and TSan on real GPUs.*
 
 ---
 
 ## `unsafe`-Rust TCB Audit
 
-All raw CUDA runtime and TensorRT 10 FFI calls are strictly isolated in private `ffi.rs` modules with explicit `// SAFETY:` invariants. `borrow-phy-core` enforces `#![forbid(unsafe_code)]`.
+All raw CUDA runtime and TensorRT 10/11 FFI calls are strictly isolated in private `ffi.rs` modules with explicit `// SAFETY:` invariants. `borrow-phy-core` enforces `#![forbid(unsafe_code)]`.
 
 Verified automatically on every commit by [`scripts/audit_unsafe.py`](scripts/audit_unsafe.py):
 
 | Crate | Code LOC | `unsafe` LOC | `unsafe` Blocks | `unsafe` % | Policy |
 |---|---:|---:|---:|---:|---|
 | `zeph-iq` | 1,017 | 69 | 37 | 6.78% | `#![deny(unsafe_code)]` outside `ffi.rs` |
-| `clasp-rx` | 714 | 28 | 11 | 3.92% | `#![deny(unsafe_code)]` outside `ffi.rs` |
-| `borrow-phy-core` | 315 | **0** | **0** | **0.00%** | `#![forbid(unsafe_code)]` |
-| `borrow-phy-bench` | 432 | 6 | 2 | 1.39% | Optional `nvtx` feature only |
-| **TOTAL** | **2,478** | **103** | **50** | **4.16%** | **Budget: `< 300` LOC (PASS)** |
+| `clasp-rx` | 726 | 28 | 11 | 3.86% | `#![deny(unsafe_code)]` outside `ffi.rs` |
+| `borrow-phy-core` | 389 | **0** | **0** | **0.00%** | `#![forbid(unsafe_code)]` |
+| `borrow-phy-bench` | 465 | 6 | 2 | 1.29% | Optional `nvtx` feature only |
+| **TOTAL** | **2,597** | **103** | **50** | **3.97%** | **Budget: `< 300` LOC (PASS)** |
 
 ---
 
@@ -203,21 +205,29 @@ make -C crates/borrow-phy-core/cpp_baseline cuda
 BorrowPHY/
 ├── Cargo.toml                                  # Cargo workspace root & shared lints
 ├── crates/
-│   ├── zeph-iq/                                # Zero-copy pinned SlotPool, SpscIndexRing, typestate DMA
-│   ├── clasp-rx/                               # RAII TensorRT 10 wrapper + minimal C++17 shim (`cpp/trt_shim.cpp`)
-│   ├── borrow-phy-core/                        # #![forbid(unsafe_code)] multi-stream pipeline, parity verifier, C++17 baseline
-│   └── borrow-phy-bench/                       # Latency percentiles, jitter, Mbps, deadline compliance, optional NVTX
+│   ├── zeph-iq/                                # Zero-copy pinned SlotPool, SpscIndexRing, F16, typestate DMA
+│   ├── clasp-rx/                               # RAII TensorRT 10/11 wrapper + minimal C++17 shim (`trt_shim.cpp`)
+│   ├── borrow-phy-core/                        # #![forbid(unsafe_code)] closed/open-loop pipeline, parity, C++17 baseline
+│   └── borrow-phy-bench/                       # Latency percentiles, jitter, Mbps, open-loop drops, optional NVTX
 ├── sionna_model/
 │   ├── export_neural_rx.py                     # Sionna 5G NR PUSCH ResNet-2D -> ONNX + binary parity vectors
-│   └── eval_bler_snr.py                        # Multi-SNR (-5 dB to +15 dB) BER/BLER parity sweep
+│   ├── bench_python_sionna.py                  # Native Python Sionna Eager & @tf.function GPU baseline
+│   └── eval_bler_snr.py                        # Multi-SNR (-5 dB to +15 dB) FP32-vs-TRT BER/LLR parity sweep
 ├── notebooks/
-│   └── BorrowPHY_Colab_GPU_Pipeline.ipynb      # End-to-end Colab+ A100/L4 GPU training & Rust-vs-C++ sweep
+│   ├── BorrowPHY_Colab_GPU_Pipeline.ipynb      # Quickstart Colab+ GPU notebook (compact profile)
+│   └── BorrowPHY_Colab_v3_Full_Paper_Eval.ipynb# Full paper GPU suite (3-way, 51rb/273rb, open-loop, SNR parity, nsys)
 ├── scripts/
 │   ├── audit_unsafe.py                         # Automated unsafe-Rust TCB footprint & SAFETY-comment auditor
-│   └── plot_paper_figures.py                   # Markdown & LaTeX paper table generator from benchmark CSVs
+│   ├── run_sanitizer_study.py                  # Empirical GCC ASan/TSan bug detection & overhead study
+│   └── plot_paper_figures.py                   # Publication Markdown, LaTeX, and SVG chart generator
+├── paper/
+│   ├── main.tex                                # Full 6-section IEEEtran LaTeX research manuscript
+│   ├── references.bib                          # Curated BibTeX bibliography
+│   └── Makefile                                # Reproducible pdflatex + bibtex build
 ├── docs/
-│   └── EXECUTION_PLAN.md                       # 16-week research roadmap & NVIDIA 6G repo integration plan
-└── .github/workflows/ci.yml                    # Automated CI (unsafe audit, clippy, compile_fail, parity, C++)
+│   ├── EXECUTION_PLAN.md                       # 16-week research roadmap & NVIDIA 6G repo integration plan
+│   └── results/                                # Raw GPU/sanitizer CSVs, LaTeX tables, and SVG figures
+└── .github/workflows/ci.yml                    # Automated CI (unsafe audit, clippy, compile_fail, parity, ASan/TSan)
 ```
 
 ---

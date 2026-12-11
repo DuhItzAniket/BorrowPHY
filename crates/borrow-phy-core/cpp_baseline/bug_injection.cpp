@@ -1,40 +1,38 @@
-// BorrowPHY — Safety Evaluation Suite: Intentional C++ Baseband Memory/Stream Bugs
+// BorrowPHY — Safety Evaluation Suite: 5 Intentional C++17 Baseband Memory/Stream Bugs
 //
-// All three bugs below COMPILE CLEANLY in C++17 (even with -Wall -Wextra -Werror!),
-// whereas the exact equivalent patterns are REJECTED AT COMPILE TIME by BorrowPHY's
-// Rust typestate & borrow-checker API (`zeph-iq` + `clasp-rx` compile_fail doctests).
+// ALL 5 bugs compile cleanly with ZERO warnings under `g++ -std=c++17 -O3 -Wall -Wextra -Werror`.
+// By contrast, the exact equivalent API misuses in BorrowPHY (Safe Rust) are REJECTED AT COMPILE TIME
+// by Rust's typestate + affine ownership + borrow checker (5/5 `compile_fail` doctests).
+//
+// Usage:
+//   ./bug_injection            # dry-run verification (prints summary)
+//   ./bug_injection --bug 1    # Bug 1: Concurrent host write during async H2D DMA
+//   ./bug_injection --bug 2    # Bug 2: Cross-function SlotPool use-after-free
+//   ./bug_injection --bug 3    # Bug 3: Premature host LLR read before cudaEventSynchronize
+//   ./bug_injection --bug 4    # Bug 4: Double-submission of same slot onto 2 concurrent streams
+//   ./bug_injection --bug 5    # Bug 5: Destroying ICudaEngine while IExecutionContext is live
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 
-struct MockAsyncSlot {
-    float* host_iq;
-    float* host_llr;
-    size_t len;
-};
-
-// Bug 1: Concurrent host write to pinned I/Q buffer while asynchronous H2D DMA is reading it.
-// BorrowPHY status: REJECTED AT COMPILE TIME (E0382 use of moved value after submit_h2d).
-void bug1_concurrent_write_during_h2d(bool trigger_race) {
-    auto* iq = new float[4032]();
-    std::thread dma_engine([iq]() {
-        float checksum = 0.0f;
-        for (size_t i = 0; i < 4032; ++i) checksum += iq[i];
-        (void)checksum;
-    });
-    if (trigger_race) {
-        // Silent data race with in-flight DMA reader!
-        iq[0] = 999.0f;
-    }
-    dma_engine.join();
-    delete[] iq;
-}
-
 struct SlotPoolCpp {
     std::vector<float> buf;
-    explicit SlotPoolCpp(size_t n) : buf(n, 0.0f) {}
+    explicit SlotPoolCpp(size_t n) : buf(n, 1.25f) {}
+};
+
+struct MockEngineCpp {
+    std::vector<float> weights;
+    explicit MockEngineCpp(size_t n) : weights(n, 0.5f) {}
+};
+
+struct MockContextCpp {
+    const MockEngineCpp* engine;
+    float run_step() const { return engine->weights[0] * 2.0f; }
 };
 
 __attribute__((noinline))
@@ -42,42 +40,111 @@ static void release_pool(SlotPoolCpp* p) {
     delete p;
 }
 
-// Bug 2: Use-after-free by destroying the buffer pool across a function boundary while an
-// async stream handle still references its memory.
-// BorrowPHY status: REJECTED AT COMPILE TIME (E0505 cannot move out of `pool` because it is borrowed).
-void bug2_pool_use_after_free(bool trigger_uaf) {
+__attribute__((noinline))
+static void destroy_engine(MockEngineCpp* e) {
+    delete e;
+}
+
+// Bug 1: Concurrent host write to pinned I/Q buffer while asynchronous H2D DMA is reading it.
+// BorrowPHY status: REJECTED AT COMPILE TIME (E0382 use of moved value after submit_h2d).
+static void bug1_concurrent_write_during_h2d() {
+    auto* iq = new float[4032]();
+    std::atomic<bool> started{false};
+    std::thread dma_engine([&]() {
+        started.store(true, std::memory_order_release);
+        volatile float checksum = 0.0f;
+        for (int rep = 0; rep < 200; ++rep) {
+            for (size_t i = 0; i < 4032; ++i) checksum = checksum + iq[i];
+        }
+    });
+    while (!started.load(std::memory_order_acquire)) {}
+    for (int rep = 0; rep < 200; ++rep) {
+        iq[rep % 4032] = static_cast<float>(rep);
+    }
+    dma_engine.join();
+    delete[] iq;
+}
+
+// Bug 2: Use-after-free by destroying SlotPool across a function boundary while an async
+// stream job still references its pinned memory.
+// BorrowPHY status: REJECTED AT COMPILE TIME (E0505 cannot move out of `pool` because borrowed).
+static void bug2_pool_use_after_free() {
     auto* pool = new SlotPoolCpp(4032);
     float* raw_slot_ptr = pool->buf.data();
-    if (trigger_uaf) {
-        release_pool(pool);
-        // Dangling pointer dereference: compiles silently even with -Wall -Wextra -Werror!
-        std::printf("[Bug2] dangling read = %f\n", raw_slot_ptr[0]);
-        return;
-    }
     release_pool(pool);
+    volatile float leaked = raw_slot_ptr[0];
+    std::printf("[Bug2] dangling slot read = %f\n", leaked);
 }
 
-// Bug 3: Reading output LLR buffer before CUDA event synchronization completes.
-// BorrowPHY status: REJECTED AT COMPILE TIME (E0599 `as_llr_slice` does not exist on `InFlightSlot`).
-void bug3_premature_llr_read() {
-    std::vector<float> host_llr(4032, 0.0f);
-    std::atomic<bool> d2h_done{false};
+// Bug 3: Reading host output LLR buffer prior to cudaEventSynchronize completing.
+// BorrowPHY status: REJECTED AT COMPILE TIME (E0599 `as_llr_slice` absent on `InFlightSlot`).
+static void bug3_premature_llr_read() {
+    auto* host_llr = new float[4032]();
+    std::atomic<bool> started{false};
     std::thread gpu_d2h([&]() {
-        for (size_t i = 0; i < host_llr.size(); ++i) host_llr[i] = 1.5f;
-        d2h_done.store(true, std::memory_order_release);
+        started.store(true, std::memory_order_release);
+        for (int rep = 0; rep < 200; ++rep) {
+            for (size_t i = 0; i < 4032; ++i) host_llr[i] = static_cast<float>(rep);
+        }
     });
-    // Compiles silently: host reads stale/partial LLR before synchronization!
-    float stale_llr = host_llr[0];
-    (void)stale_llr;
+    while (!started.load(std::memory_order_acquire)) {}
+    volatile float stale = 0.0f;
+    for (int rep = 0; rep < 200; ++rep) {
+        stale = stale + host_llr[rep % 4032];
+    }
     gpu_d2h.join();
+    delete[] host_llr;
 }
 
-int main() {
-    std::printf("C++17 bug_injection compiled cleanly with ZERO compiler errors!\n");
-    std::printf("  Bug 1 (concurrent H2D write) : compiled silently (BorrowPHY: compile_fail)\n");
-    std::printf("  Bug 2 (pool use-after-free)  : compiled silently (BorrowPHY: compile_fail)\n");
-    std::printf("  Bug 3 (premature LLR read)   : compiled silently (BorrowPHY: compile_fail)\n");
-    bug1_concurrent_write_during_h2d(false);
-    bug2_pool_use_after_free(false);
+// Bug 4: Double-submitting the same PinnedSlot onto two concurrent CUDA streams.
+// BorrowPHY status: REJECTED AT COMPILE TIME (E0382 affine move prevents second submit_h2d).
+static void bug4_double_stream_submit() {
+    auto* shared_slot = new float[4032]();
+    std::atomic<bool> go{false};
+    std::thread stream1([&]() {
+        while (!go.load(std::memory_order_acquire)) {}
+        for (int rep = 0; rep < 200; ++rep) shared_slot[rep % 4032] = 1.0f;
+    });
+    std::thread stream2([&]() {
+        while (!go.load(std::memory_order_acquire)) {}
+        for (int rep = 0; rep < 200; ++rep) shared_slot[rep % 4032] = -1.0f;
+    });
+    go.store(true, std::memory_order_release);
+    stream1.join();
+    stream2.join();
+    delete[] shared_slot;
+}
+
+// Bug 5: Destroying ICudaEngine while a child IExecutionContext is still executing.
+// BorrowPHY status: REJECTED AT COMPILE TIME (E0505 `'engine` borrow on `ExecutionContext`).
+static void bug5_engine_use_after_free() {
+    auto* engine = new MockEngineCpp(1024);
+    MockContextCpp ctx{engine};
+    destroy_engine(engine);
+    volatile float out = ctx.run_step();
+    std::printf("[Bug5] dangling engine read = %f\n", out);
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--bug") {
+        const int id = std::atoi(argv[2]);
+        switch (id) {
+            case 1: bug1_concurrent_write_during_h2d(); return 0;
+            case 2: bug2_pool_use_after_free(); return 0;
+            case 3: bug3_premature_llr_read(); return 0;
+            case 4: bug4_double_stream_submit(); return 0;
+            case 5: bug5_engine_use_after_free(); return 0;
+            default:
+                std::fprintf(stderr, "unknown bug id %d (expected 1..5)\n", id);
+                return 2;
+        }
+    }
+
+    std::printf("C++17 bug_injection compiled cleanly with ZERO compiler errors (-Wall -Wextra -Werror)!\n");
+    std::printf("  Bug 1 (concurrent H2D write)    : compiled silently (BorrowPHY: compile_fail E0382)\n");
+    std::printf("  Bug 2 (pool use-after-free)     : compiled silently (BorrowPHY: compile_fail E0505)\n");
+    std::printf("  Bug 3 (premature LLR read)      : compiled silently (BorrowPHY: compile_fail E0599)\n");
+    std::printf("  Bug 4 (double stream submit)    : compiled silently (BorrowPHY: compile_fail E0382)\n");
+    std::printf("  Bug 5 (engine use-after-free)   : compiled silently (BorrowPHY: compile_fail E0505)\n");
     return 0;
 }

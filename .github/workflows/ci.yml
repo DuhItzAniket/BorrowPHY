@@ -26,12 +26,15 @@ jobs:
       - name: Run unit tests and compile_fail safety doctests
         run: cargo test --workspace
 
-      - name: Generate parity test vectors & run Rust benchmark + parity check
+      - name: Generate parity test vectors & run Rust closed-loop + open-loop benchmarks
         run: |
+          python3 -m py_compile sionna_model/*.py scripts/*.py
           python3 sionna_model/export_neural_rx.py --mode synthetic --profile compact --out-dir sionna_model/test_vectors
           cargo run --release -p borrow-phy-bench -- \
             --streams 3 --slots 2000 --numerology 2 \
             --parity-dir sionna_model/test_vectors
+          cargo run --release -p borrow-phy-bench -- \
+            --streams 3 --slots 500 --numerology 2 --open-loop-us 250
 
       - name: Build and run C++17 reference baseline & bug-injection suite
         run: |

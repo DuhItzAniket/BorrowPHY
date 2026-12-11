@@ -58,4 +58,30 @@ mod tests {
         assert_eq!(pipe.frames_dropped(), 0);
         assert_eq!(pool.available(), 4);
     }
+
+    #[test]
+    fn open_loop_mode_tracks_drops_when_pool_exhausted() {
+        use std::time::Instant;
+
+        let shape = OfdmGridShape::nr_pusch_compact();
+        let plan = build_mock_plan(shape, TensorDtype::F32);
+        let engine = NeuralRxEngine::from_plan_bytes(
+            &plan,
+            EngineSchema::for_pusch(shape, TensorDtype::F32),
+        )
+        .expect("engine");
+        let pool = SlotPool::new(shape, 2).expect("pool");
+        let mut pipe =
+            TripleBufferedPipeline::new(&pool, &engine, PipelineConfig { num_streams: 2 })
+                .expect("pipeline");
+
+        // Externally hold all slots from the pool so open-loop admission must drop the incoming frame.
+        let _held_a = pool.try_acquire().expect("hold a");
+        let _held_b = pool.try_acquire().expect("hold b");
+        let outcome = pipe
+            .try_submit_open_loop(7, Instant::now(), |_| {}, |_| {})
+            .expect("open-loop submit");
+        assert!(matches!(outcome, SubmitOutcome::FrameDropped { seq: 7 }));
+        assert_eq!(pipe.frames_dropped(), 1);
+    }
 }
