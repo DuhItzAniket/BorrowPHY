@@ -1,0 +1,21 @@
+\begin{table}[t]
+\centering
+\caption{BorrowPHY (Safe Rust + TensorRT) vs.\ C++17 Reference Baseline across concurrent CUDA streams (10,000 slots per point).}
+\label{tab:rust-vs-cpp}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Runtime & Streams & Slots/s & Mbps & P50 ($\mu$s) & P99 ($\mu$s) & P99.9 ($\mu$s) & Jitter ($\mu$s) \\
+\midrule
+BorrowPHY (Rust) & 1 & 2339.8 & 9.43 & 426.25 & 453.60 & 536.39 & 110.14 \\
+C++17 Baseline & 1 & 2330.5 & 9.40 & 428.47 & 442.31 & 489.15 & 60.68 \\
+BorrowPHY (Rust) & 2 & 2947.7 & 11.89 & 676.80 & 816.41 & 971.09 & 294.29 \\
+C++17 Baseline & 2 & 2933.9 & 11.83 & 682.71 & 807.01 & 864.74 & 182.03 \\
+BorrowPHY (Rust) & 3 & 3210.8 & 12.95 & 931.23 & 1109.25 & 1165.10 & 233.87 \\
+C++17 Baseline & 3 & 3197.0 & 12.89 & 934.91 & 1116.20 & 1248.51 & 313.60 \\
+BorrowPHY (Rust) & 4 & 3337.0 & 13.45 & 1192.87 & 1406.97 & 1498.26 & 305.39 \\
+C++17 Baseline & 4 & 3323.5 & 13.40 & 1199.60 & 1396.99 & 1472.98 & 273.38 \\
+BorrowPHY (Rust) & 8 & 3542.9 & 14.29 & 2258.49 & 2501.31 & 2766.17 & 507.68 \\
+C++17 Baseline & 8 & 3524.7 & 14.21 & 2269.99 & 2492.15 & 2679.22 & 409.23 \\
+\bottomrule
+\end{tabular}
+\end{table}

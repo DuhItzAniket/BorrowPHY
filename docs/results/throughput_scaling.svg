@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 360" font-family="Inter,system-ui,-apple-system,sans-serif">
+<rect width="760" height="360" rx="10" fill="#0d1117"/>
+<text x="380.0" y="28" text-anchor="middle" fill="#e6edf3" font-size="16" font-weight="600">BorrowPHY (Safe Rust) vs. C++17 Baseline — GPU Throughput Scaling (10k slots)</text>
+<line x1="78" y1="302.0" x2="730" y2="302.0" stroke="#21262d" stroke-width="1"/>
+<text x="68" y="306.0" text-anchor="end" fill="#8b949e" font-size="11">0</text>
+<line x1="78" y1="252.0" x2="730" y2="252.0" stroke="#21262d" stroke-width="1"/>
+<text x="68" y="256.0" text-anchor="end" fill="#8b949e" font-size="11">794</text>
+<line x1="78" y1="202.0" x2="730" y2="202.0" stroke="#21262d" stroke-width="1"/>
+<text x="68" y="206.0" text-anchor="end" fill="#8b949e" font-size="11">1587</text>
+<line x1="78" y1="152.0" x2="730" y2="152.0" stroke="#21262d" stroke-width="1"/>
+<text x="68" y="156.0" text-anchor="end" fill="#8b949e" font-size="11">2381</text>
+<line x1="78" y1="102.0" x2="730" y2="102.0" stroke="#21262d" stroke-width="1"/>
+<text x="68" y="106.0" text-anchor="end" fill="#8b949e" font-size="11">3174</text>
+<line x1="78" y1="52.0" x2="730" y2="52.0" stroke="#21262d" stroke-width="1"/>
+<text x="68" y="56.0" text-anchor="end" fill="#8b949e" font-size="11">3968</text>
+<rect x="102.1" y="154.6" width="39.1" height="147.4" rx="3" fill="#f97316"/>
+<text x="121.6" y="148.6" text-anchor="middle" fill="#fdba74" font-size="10">2340</text>
+<rect x="145.2" y="155.2" width="39.1" height="146.8" rx="3" fill="#38bdf8"/>
+<text x="164.8" y="149.2" text-anchor="middle" fill="#7dd3fc" font-size="10">2330</text>
+<text x="143.2" y="322" text-anchor="middle" fill="#c9d1d9" font-size="12">1 stream</text>
+<rect x="232.5" y="116.3" width="39.1" height="185.7" rx="3" fill="#f97316"/>
+<text x="252.0" y="110.3" text-anchor="middle" fill="#fdba74" font-size="10">2948</text>
+<rect x="275.6" y="117.2" width="39.1" height="184.8" rx="3" fill="#38bdf8"/>
+<text x="295.2" y="111.2" text-anchor="middle" fill="#7dd3fc" font-size="10">2934</text>
+<text x="273.6" y="322" text-anchor="middle" fill="#c9d1d9" font-size="12">2 streams</text>
+<rect x="362.9" y="99.7" width="39.1" height="202.3" rx="3" fill="#f97316"/>
+<text x="382.4" y="93.7" text-anchor="middle" fill="#fdba74" font-size="10">3211</text>
+<rect x="406.0" y="100.6" width="39.1" height="201.4" rx="3" fill="#38bdf8"/>
+<text x="425.6" y="94.6" text-anchor="middle" fill="#7dd3fc" font-size="10">3197</text>
+<text x="404.0" y="322" text-anchor="middle" fill="#c9d1d9" font-size="12">3 streams</text>
+<rect x="493.3" y="91.8" width="39.1" height="210.2" rx="3" fill="#f97316"/>
+<text x="512.8" y="85.8" text-anchor="middle" fill="#fdba74" font-size="10">3337</text>
+<rect x="536.4" y="92.6" width="39.1" height="209.4" rx="3" fill="#38bdf8"/>
+<text x="556.0" y="86.6" text-anchor="middle" fill="#7dd3fc" font-size="10">3324</text>
+<text x="534.4" y="322" text-anchor="middle" fill="#c9d1d9" font-size="12">4 streams</text>
+<rect x="623.7" y="78.8" width="39.1" height="223.2" rx="3" fill="#f97316"/>
+<text x="643.2" y="72.8" text-anchor="middle" fill="#fdba74" font-size="10">3543</text>
+<rect x="666.8" y="79.9" width="39.1" height="222.1" rx="3" fill="#38bdf8"/>
+<text x="686.4" y="73.9" text-anchor="middle" fill="#7dd3fc" font-size="10">3525</text>
+<text x="664.8" y="322" text-anchor="middle" fill="#c9d1d9" font-size="12">8 streams</text>
+<line x1="78" y1="52" x2="78" y2="302" stroke="#30363d" stroke-width="1.5"/>
+<line x1="78" y1="302" x2="730" y2="302" stroke="#30363d" stroke-width="1.5"/>
+<text x="20" y="177.0" text-anchor="middle" fill="#8b949e" font-size="12" transform="rotate(-90 20 177.0)">Throughput (OFDM slots / sec)</text>
+<rect x="500" y="42" width="12" height="12" rx="2" fill="#f97316"/>
+<text x="518" y="52" fill="#e6edf3" font-size="11">BorrowPHY (Safe Rust)</text>
+<rect x="645" y="42" width="12" height="12" rx="2" fill="#38bdf8"/>
+<text x="663" y="52" fill="#e6edf3" font-size="11">C++17 Baseline</text>
+</svg>
