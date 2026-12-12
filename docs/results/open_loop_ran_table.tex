@@ -1,0 +1,16 @@
+\begin{table}[t]
+\centering
+\caption{Open-loop paced real-time 5G NR arrival evaluation on NVIDIA A100 (BorrowPHY, 3 streams, 3,000 slots/point, compact 6~RB profile).}
+\label{tab:open-loop-ran}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+Arrival Period ($\mu$s) & Offered Rate & P50 ($\mu$s) & P99 ($\mu$s) & P99.9 ($\mu$s) & Max ($\mu$s) & Miss (\%) \\
+\midrule
+500 ($\mu=1$ nominal) & 2,000.2/s & 340.6 & 381.6 & 452.9 & 485.5 & 0.00\% \\
+350 ($1.43\times$ load) & 2,857.2/s & 337.8 & 828.4 & 1,154.5 & 1,173.9 & 8.90\% \\
+250 ($\mu=2$ overload) & 3,720.8/s & 35,392.5 & 56,215.5 & 56,676.1 & 56,706.0 & 100.00\% \\
+150 ($2.67\times$ overload) & 3,776.6/s & 179,161.5 & 341,445.1 & 344,460.0 & 344,559.6 & 100.00\% \\
+\bottomrule
+\end{tabular}}
+\end{table}

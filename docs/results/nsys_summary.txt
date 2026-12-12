@@ -1,0 +1,32 @@
+Generating SQLite file /content/drive/MyDrive/BorrowPHY/profiles/borrowphy_3streams.sqlite from /content/drive/MyDrive/BorrowPHY/profiles/borrowphy_3streams.nsys-rep
+Processing [/content/drive/MyDrive/BorrowPHY/profiles/borrowphy_3streams.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_gpu_kern_sum.py]... 
+
+ ** CUDA GPU Kernel Summary (cuda_gpu_kern_sum):
+
+ Time (%)  Total Time (ns)  Instances  Avg (ns)  Med (ns)  Min (ns)  Max (ns)  StdDev (ns)                                                  Name                                                
+ --------  ---------------  ---------  --------  --------  --------  --------  -----------  ----------------------------------------------------------------------------------------------------
+     19.9       20,055,572      1,750  11,460.3  11,424.0    11,168    11,872        150.3  sm80_xmma_fprop_implicit_gemm_f32f32_tf32f32_f32_nhwckrsc_nchw_tilesize64x32x64_stage5_warpsize2x2x…
+     12.4       12,481,934      2,450   5,094.7   5,088.0     4,992     5,216         44.7  __myl_SqrtDivMulMulNegMulAddAddRelu_0xf481860e33fce856b4035e82debd5d32                              
+     12.1       12,191,335      1,050  11,610.8  11,648.0    11,296    12,032        146.0  sm80_xmma_fprop_implicit_gemm_f32f32_tf32f32_f32_nhwckrsc_nchw_tilesize64x32x64_stage5_warpsize2x2x…
+      9.1        9,188,793      3,150   2,917.1   2,912.0     2,784     2,976         34.6  __myl_SubMulTran_0x710d73d82afb005cc13e1f9d55421493                                                 
+      8.9        8,920,829      1,750   5,097.6   5,088.0     4,960     5,248         46.0  __myl_Mean_0x7c1106035d0f0da77a3a5a11cc1c2ce9                                                       
+      8.8        8,873,464      2,800   3,169.1   3,168.0     3,072     3,296         35.6  void cuInt8::nchwToNhwcKernel<float>(int, int, int, int, int, int, int, int, bool, const T1 *, T1 *)
+      8.1        8,126,276      3,150   2,579.8   2,592.0     2,464     2,656         30.6  __myl_MeanAdd_0x3b2c075624d4f4bb7af5a8249fea93da                                                    
+      5.8        5,823,442      3,150   1,848.7   1,856.0     1,760     2,048         27.3  __myl_Move_0xbc1c8a8d886662469e3d981541b1fec8                                                       
+      5.4        5,456,697      1,050   5,196.9   5,184.0     5,088     5,344         44.7  __myl_AddMean_0x55a8ef2c48c4bc200cfcf227fa294224                                                    
+      2.7        2,711,721        350   7,747.8   7,744.0     7,648     7,872         36.3  sm80_xmma_fprop_implicit_gemm_f32f32_f32f32_f32_nchwkcrs_nchw_tilesize32x32x8_stage3_warpsize1x2x1_…
+      2.0        2,003,241        350   5,723.5   5,728.0     5,696     5,792         20.3  sm50_xmma_conv_fprop_fused_conv_act_fp32_NCHW_fp32_NCHW_KCRS_fp32_fp32_fp32_Accfloat_1_1_cC1_dC1_sr…
+      1.9        1,923,910        350   5,496.9   5,472.0     5,376     5,664         70.2  __myl_SqrtDivMulMulNegMulAddAddReluMean_0x5a26493159b2fc8088e17f0bf682d4fd                          
+      1.8        1,775,686        350   5,073.4   5,056.0     4,992     5,152         46.8  __myl_SqrtDivNegMulMulMulAddAddRelu_0xf481860e33fce856b4035e82debd5d32                              
+      1.1        1,072,545        350   3,064.4   3,072.0     3,008     3,105         24.3  void genericReformat::copyPackedKernel<float, float, (bool)0, (bool)1, genericReformat::IdentityCoo…
+
+Processing [/content/drive/MyDrive/BorrowPHY/profiles/borrowphy_3streams.sqlite] with [/opt/nvidia/nsight-compute/2025.3.1/host/target-linux-x64/reports/cuda_gpu_mem_time_sum.py]... 
+
+ ** CUDA GPU MemOps Summary (by Time) (cuda_gpu_mem_time_sum):
+
+ Time (%)  Total Time (ns)  Count  Avg (ns)  Med (ns)  Min (ns)  Max (ns)  StdDev (ns)           Operation          
+ --------  ---------------  -----  --------  --------  --------  --------  -----------  ----------------------------
+     56.3        1,215,780    352   3,453.9   3,104.0     1,472   105,664      5,465.3  [CUDA memcpy Host-to-Device]
+     43.1          931,107    350   2,660.3   2,656.0     2,624     3,008         57.0  [CUDA memcpy Device-to-Host]
+      0.6           12,064      4   3,016.0   3,088.0     2,592     3,296        301.7  [CUDA memset]               
+

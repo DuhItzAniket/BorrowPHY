@@ -1,213 +1,378 @@
 #!/usr/bin/env python3
 """
-BorrowPHY — Publication Table & SVG Figure Generator.
+BorrowPHY — Full Publication Figure (SVG) & LaTeX Table Generator (v3 A100 Dataset).
 
-Ingests `rust_vs_cpp_gpu_sweep.csv` (produced by BorrowPHY Colab+ GPU Pipeline)
-and generates:
-  1. Markdown & LaTeX comparison tables (`rust_vs_cpp_table.md`, `rust_vs_cpp_table.tex`)
-  2. Crisp, publication-style SVG plots (`throughput_scaling.svg`, `latency_p50_p999.svg`)
-     with zero external dependencies so they render natively on GitHub and in papers.
+Generates all publication artifacts in `docs/results/` from the real NVIDIA A100 GPU CSVs:
+  - `three_way_speedup.svg`      : 3-Way Throughput (Python Eager, Python Graph, C++17, BorrowPHY Rust) across 6/51/273 RB
+  - `throughput_scaling.svg`     : Rust vs. C++17 stream-scaling (1, 2, 3, 4, 8 streams, A100)
+  - `latency_p50_p999.svg`       : End-to-End P50 & P99.9 latency vs. stream depth with 5G NR mu=1 500 us line
+  - `snr_ber_parity.svg`         : -5 dB to +15 dB SNR-vs-BER parity curve (FP32 ONNX vs. TensorRT engine)
+  - `three_way_wideband_table.tex`
+  - `rust_vs_cpp_table.tex`
+  - `open_loop_ran_table.tex`
+  - `snr_parity_table.tex`
 """
 
 from __future__ import annotations
 
-import argparse
 import csv
+import math
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
+RES = ROOT / "docs" / "results"
 
-def load_rows(csv_path: Path) -> list[dict[str, str]]:
-    with open(csv_path, newline="", encoding="utf-8") as f:
+
+def load_csv(path: Path) -> list[dict[str, str]]:
+    with open(path, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
 
 
-def emit_markdown_table(rows: list[dict[str, str]]) -> str:
-    lines = [
-        "| Runtime | Streams | Throughput (slots/s) | Coded Mbps | P50 (µs) | P99 (µs) | P99.9 (µs) | Jitter (µs) |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|",
+def write_three_way_table_and_svg(rows: list[dict[str, str]]) -> None:
+    profiles = [
+        ("compact", "6 RB (Compact, 2 RX, 16-QAM)"),
+        ("51rb", "51 RB (20 MHz, 4 RX, 16-QAM)"),
+        ("273rb", "273 RB (100 MHz, 4 RX, 64-QAM)"),
     ]
-    for r in rows:
-        rt = "**BorrowPHY (Rust)**" if r["runtime"] == "rust" else "C++17 Baseline"
-        lines.append(
-            f"| {rt} | {r['streams']} | {float(r['slots_per_sec']):.1f} | "
-            f"{float(r['mbps']):.2f} | {float(r['p50_us']):.2f} | {float(r['p99_us']):.2f} | "
-            f"{float(r['p999_us']):.2f} | {float(r['jitter_us']):.2f} |"
-        )
-    return "\n".join(lines)
 
+    # Pick best stream count per runtime for each profile
+    def best_row(profile: str, runtime: str) -> dict[str, str]:
+        cand = [r for r in rows if r["profile"] == profile and r["runtime"] == runtime]
+        return max(cand, key=lambda r: float(r["slots_per_sec"]))
 
-def emit_latex_table(rows: list[dict[str, str]]) -> str:
-    lines = [
-        r"\begin{table}[t]",
+    tex = [
+        r"\begin{table*}[t]",
         r"\centering",
-        r"\caption{BorrowPHY (Safe Rust + TensorRT) vs.\ C++17 Reference Baseline across concurrent CUDA streams (10,000 slots per point).}",
-        r"\label{tab:rust-vs-cpp}",
-        r"\begin{tabular}{lrrrrrrr}",
+        r"\caption{Three-way NVIDIA A100 GPU comparison across 5G NR PUSCH bandwidths: Native Python Sionna (Eager \& \texttt{@tf.function}), C++17 TensorRT~11.5, and BorrowPHY (Safe Rust + TensorRT~11.5). Peak multi-stream throughput shown for C++/Rust.}",
+        r"\label{tab:three-way-wideband}",
+        r"\begin{tabular}{llrrrrrrr}",
         r"\toprule",
-        r"Runtime & Streams & Slots/s & Mbps & P50 ($\mu$s) & P99 ($\mu$s) & P99.9 ($\mu$s) & Jitter ($\mu$s) \\",
+        r"5G NR Profile & Runtime & Streams & Slots/s & Coded Mbps & P50 ($\mu$s) & P99.9 ($\mu$s) & Speedup vs.\ Eager & vs.\ Graph \\",
         r"\midrule",
     ]
-    for r in rows:
-        rt = "BorrowPHY (Rust)" if r["runtime"] == "rust" else "C++17 Baseline"
-        lines.append(
-            f"{rt} & {r['streams']} & {float(r['slots_per_sec']):.1f} & {float(r['mbps']):.2f} & "
-            f"{float(r['p50_us']):.2f} & {float(r['p99_us']):.2f} & {float(r['p999_us']):.2f} & "
-            f"{float(r['jitter_us']):.2f} \\\\"
-        )
-    lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table}"])
-    return "\n".join(lines)
 
+    chart_data: dict[str, dict[str, float]] = {}
+    for prof_key, prof_label in profiles:
+        eager = best_row(prof_key, "python-eager")
+        graph = best_row(prof_key, "python-graph")
+        cpp = best_row(prof_key, "cpp")
+        rust = best_row(prof_key, "rust")
+        e_tps = float(eager["slots_per_sec"])
+        g_tps = float(graph["slots_per_sec"])
 
-def generate_throughput_svg(rows: list[dict[str, str]], out_path: Path) -> None:
-    rust_pts = [(int(r["streams"]), float(r["slots_per_sec"])) for r in rows if r["runtime"] == "rust"]
-    cpp_pts = [(int(r["streams"]), float(r["slots_per_sec"])) for r in rows if r["runtime"] == "cpp"]
-    streams = [s for s, _ in rust_pts]
+        chart_data[prof_key] = {
+            "python-eager": e_tps,
+            "python-graph": g_tps,
+            "cpp": float(cpp["slots_per_sec"]),
+            "rust": float(rust["slots_per_sec"]),
+        }
 
-    w, h = 760, 360
-    ml, mr, mt, mb = 78, 30, 52, 58
+        entries = [
+            ("Python Sionna (Eager)", eager),
+            ("Python Sionna (Graph)", graph),
+            ("C++17 TensorRT", cpp),
+            (r"\textbf{BorrowPHY (Rust)}", rust),
+        ]
+        for idx, (label, r) in enumerate(entries):
+            tps = float(r["slots_per_sec"])
+            pcol = prof_label if idx == 0 else ""
+            tex.append(
+                f"{pcol} & {label} & {r['streams']} & {tps:,.1f} & {float(r['mbps']):.2f} & "
+                f"{float(r['p50_us']):,.1f} & {float(r['p999_us']):,.1f} & "
+                f"{tps / e_tps:.1f}$\\times$ & {tps / g_tps:.2f}$\\times$ \\\\"
+            )
+        if prof_key != "273rb":
+            tex.append(r"\midrule")
+
+    tex.extend([r"\bottomrule", r"\end{tabular}", r"\end{table*}"])
+    (RES / "three_way_wideband_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
+
+    # Log-scale SVG chart comparing all 4 runtimes across the 3 bandwidth profiles
+    w, h = 800, 390
+    ml, mr, mt, mb = 78, 30, 62, 62
     pw, ph = w - ml - mr, h - mt - mb
-    y_max = max(v for _, v in rust_pts + cpp_pts) * 1.12
-    y_min = 0.0
+    y_min_log, y_max_log = 1.0, 4.0  # 10^1 = 10 to 10^4 = 10,000 slots/s
 
-    def x_pos(idx: int) -> float:
-        return ml + (idx + 0.5) * (pw / len(streams))
+    def y_log(val: float) -> float:
+        lv = math.log10(max(val, 10.0))
+        return mt + ph * (1.0 - (lv - y_min_log) / (y_max_log - y_min_log))
 
-    def y_pos(val: float) -> float:
-        return mt + ph * (1.0 - (val - y_min) / (y_max - y_min))
+    series = [
+        ("python-eager", "Python Sionna (Eager)", "#94a3b8"),
+        ("python-graph", "Python Sionna (@tf.function)", "#a855f7"),
+        ("cpp", "C++17 TensorRT", "#38bdf8"),
+        ("rust", "BorrowPHY (Safe Rust)", "#f97316"),
+    ]
+    prof_labels = [
+        ("compact", "6 RB Compact (2 RX, 16-QAM)"),
+        ("51rb", "51 RB / 20 MHz (4 RX, 16-QAM)"),
+        ("273rb", "273 RB / 100 MHz (4 RX, 64-QAM)"),
+    ]
 
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" font-family="Inter,system-ui,-apple-system,sans-serif">',
         f'<rect width="{w}" height="{h}" rx="10" fill="#0d1117"/>',
-        f'<text x="{w/2}" y="28" text-anchor="middle" fill="#e6edf3" font-size="16" font-weight="600">BorrowPHY (Safe Rust) vs. C++17 Baseline — GPU Throughput Scaling (10k slots)</text>',
+        f'<text x="{w/2}" y="28" text-anchor="middle" fill="#e6edf3" font-size="16" font-weight="600">Three-Way NVIDIA A100 Throughput Across 5G NR Bandwidths (Log Scale)</text>',
     ]
 
-    # Grid lines
+    # Log grid lines: 10, 100, 1000, 10000
+    for exp in [1, 2, 3, 4]:
+        val = 10 ** exp
+        y = y_log(val)
+        svg.append(f'<line x1="{ml}" y1="{y:.1f}" x2="{w-mr}" y2="{y:.1f}" stroke="#21262d" stroke-width="1"/>')
+        svg.append(f'<text x="{ml-10}" y="{y+4:.1f}" text-anchor="end" fill="#8b949e" font-size="11">{val:,}</text>')
+
+    group_w = pw / len(prof_labels)
+    bar_w = group_w * 0.17
+    for g_idx, (pk, plabel) in enumerate(prof_labels):
+        gx = ml + (g_idx + 0.5) * group_w
+        for s_idx, (sk, _, color) in enumerate(series):
+            val = chart_data[pk][sk]
+            bx = gx + (s_idx - 1.5) * (bar_w + 4) - bar_w / 2
+            by = y_log(val)
+            bh = mt + ph - by
+            svg.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bar_w:.1f}" height="{bh:.1f}" rx="3" fill="{color}"/>')
+            lbl = f"{val:.0f}" if val >= 100 else f"{val:.1f}"
+            svg.append(f'<text x="{bx + bar_w/2:.1f}" y="{by - 5:.1f}" text-anchor="middle" fill="{color}" font-size="10" font-weight="600">{lbl}</text>')
+        svg.append(f'<text x="{gx:.1f}" y="{h - mb + 22}" text-anchor="middle" fill="#c9d1d9" font-size="11.5">{plabel}</text>')
+
+    svg.append(f'<line x1="{ml}" y1="{mt}" x2="{ml}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
+    svg.append(f'<line x1="{ml}" y1="{mt+ph}" x2="{w-mr}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
+    svg.append(f'<text x="20" y="{mt + ph/2}" text-anchor="middle" fill="#8b949e" font-size="12" transform="rotate(-90 20 {mt + ph/2})">Throughput (slots/sec, log10)</text>')
+
+    # Legend centered
+    lx = ml + 16
+    for _, sname, color in series:
+        svg.append(f'<rect x="{lx}" y="42" width="11" height="11" rx="2" fill="{color}"/>')
+        svg.append(f'<text x="{lx+16}" y="51" fill="#e6edf3" font-size="11">{sname}</text>')
+        lx += len(sname) * 6.4 + 28
+    svg.append("</svg>")
+    (RES / "three_way_speedup.svg").write_text("\n".join(svg) + "\n", encoding="utf-8")
+
+
+def write_a100_stream_scaling(rows: list[dict[str, str]]) -> None:
+    compact = [r for r in rows if r["profile"] == "compact" and r["runtime"] in ("rust", "cpp")]
+    rust_pts = [(int(r["streams"]), float(r["slots_per_sec"]), float(r["p50_us"]), float(r["p999_us"])) for r in compact if r["runtime"] == "rust"]
+    cpp_pts = [(int(r["streams"]), float(r["slots_per_sec"]), float(r["p50_us"]), float(r["p999_us"])) for r in compact if r["runtime"] == "cpp"]
+    streams = [p[0] for p in rust_pts]
+
+    # Update rust_vs_cpp_table.tex with A100 10,000-slot stream sweep
+    tex = [
+        r"\begin{table}[t]",
+        r"\centering",
+        r"\caption{NVIDIA A100 multi-stream scaling (compact 6~RB profile, TensorRT~11.5, 10,000 measured slots/point): BorrowPHY (Safe Rust) vs.\ C++17 Reference Baseline.}",
+        r"\label{tab:rust-vs-cpp}",
+        r"\resizebox{\columnwidth}{!}{%",
+        r"\begin{tabular}{lrrrrrrr}",
+        r"\toprule",
+        r"Runtime & $S$ & Slots/s & Mbps & P50 ($\mu$s) & P99 ($\mu$s) & P99.9 ($\mu$s) & Jitter ($\mu$s) \\",
+        r"\midrule",
+    ]
+    for r in compact:
+        rt = r"\textbf{BorrowPHY}" if r["runtime"] == "rust" else "C++17 Base"
+        tex.append(
+            f"{rt} & {r['streams']} & {float(r['slots_per_sec']):,.1f} & {float(r['mbps']):.2f} & "
+            f"{float(r['p50_us']):.1f} & {float(r['p99_us']):.1f} & {float(r['p999_us']):.1f} & "
+            f"{float(r['jitter_us']):.1f} \\\\"
+        )
+    tex.extend([r"\bottomrule", r"\end{tabular}}", r"\end{table}"])
+    (RES / "rust_vs_cpp_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
+
+    # Throughput SVG
+    w, h = 760, 360
+    ml, mr, mt, mb = 78, 30, 54, 56
+    pw, ph = w - ml - mr, h - mt - mb
+    y_max = max(p[1] for p in rust_pts + cpp_pts) * 1.12
+
+    def x_pos(i: int) -> float:
+        return ml + (i + 0.5) * (pw / len(streams))
+
+    def y_pos(v: float) -> float:
+        return mt + ph * (1.0 - v / y_max)
+
+    svg = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" font-family="Inter,system-ui,-apple-system,sans-serif">',
+        f'<rect width="{w}" height="{h}" rx="10" fill="#0d1117"/>',
+        f'<text x="{w/2}" y="28" text-anchor="middle" fill="#e6edf3" font-size="16" font-weight="600">NVIDIA A100 Stream Scaling — BorrowPHY (Safe Rust) vs. C++17 (10k slots)</text>',
+    ]
     for i in range(6):
         val = y_max * i / 5.0
         y = y_pos(val)
         svg.append(f'<line x1="{ml}" y1="{y:.1f}" x2="{w-mr}" y2="{y:.1f}" stroke="#21262d" stroke-width="1"/>')
-        svg.append(f'<text x="{ml-10}" y="{y+4:.1f}" text-anchor="end" fill="#8b949e" font-size="11">{val:.0f}</text>')
+        svg.append(f'<text x="{ml-10}" y="{y+4:.1f}" text-anchor="end" fill="#8b949e" font-size="11">{val:,.0f}</text>')
 
-    # Grouped bars
     bar_w = (pw / len(streams)) * 0.30
     for idx, s in enumerate(streams):
         cx = x_pos(idx)
-        rv = rust_pts[idx][1]
-        cv = cpp_pts[idx][1]
-        ry = y_pos(rv)
-        cy = y_pos(cv)
-        rh = mt + ph - ry
-        ch = mt + ph - cy
-
-        svg.append(f'<rect x="{cx - bar_w - 2:.1f}" y="{ry:.1f}" width="{bar_w:.1f}" height="{rh:.1f}" rx="3" fill="#f97316"/>')
+        rv, cv = rust_pts[idx][1], cpp_pts[idx][1]
+        ry, cy = y_pos(rv), y_pos(cv)
+        svg.append(f'<rect x="{cx - bar_w - 2:.1f}" y="{ry:.1f}" width="{bar_w:.1f}" height="{mt+ph-ry:.1f}" rx="3" fill="#f97316"/>')
         svg.append(f'<text x="{cx - bar_w/2 - 2:.1f}" y="{ry - 6:.1f}" text-anchor="middle" fill="#fdba74" font-size="10">{rv:.0f}</text>')
-
-        svg.append(f'<rect x="{cx + 2:.1f}" y="{cy:.1f}" width="{bar_w:.1f}" height="{ch:.1f}" rx="3" fill="#38bdf8"/>')
+        svg.append(f'<rect x="{cx + 2:.1f}" y="{cy:.1f}" width="{bar_w:.1f}" height="{mt+ph-cy:.1f}" rx="3" fill="#38bdf8"/>')
         svg.append(f'<text x="{cx + bar_w/2 + 2:.1f}" y="{cy - 6:.1f}" text-anchor="middle" fill="#7dd3fc" font-size="10">{cv:.0f}</text>')
-
         svg.append(f'<text x="{cx:.1f}" y="{h - mb + 20}" text-anchor="middle" fill="#c9d1d9" font-size="12">{s} stream{"s" if s > 1 else ""}</text>')
 
-    # Axes & labels
     svg.append(f'<line x1="{ml}" y1="{mt}" x2="{ml}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
     svg.append(f'<line x1="{ml}" y1="{mt+ph}" x2="{w-mr}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
     svg.append(f'<text x="20" y="{mt + ph/2}" text-anchor="middle" fill="#8b949e" font-size="12" transform="rotate(-90 20 {mt + ph/2})">Throughput (OFDM slots / sec)</text>')
-
-    # Legend
-    svg.append(f'<rect x="{w-260}" y="42" width="12" height="12" rx="2" fill="#f97316"/>')
-    svg.append(f'<text x="{w-242}" y="52" fill="#e6edf3" font-size="11">BorrowPHY (Safe Rust)</text>')
+    svg.append(f'<rect x="{w-265}" y="42" width="12" height="12" rx="2" fill="#f97316"/>')
+    svg.append(f'<text x="{w-247}" y="52" fill="#e6edf3" font-size="11">BorrowPHY (Safe Rust)</text>')
     svg.append(f'<rect x="{w-115}" y="42" width="12" height="12" rx="2" fill="#38bdf8"/>')
     svg.append(f'<text x="{w-97}" y="52" fill="#e6edf3" font-size="11">C++17 Baseline</text>')
     svg.append("</svg>")
-    out_path.write_text("\n".join(svg) + "\n", encoding="utf-8")
+    (RES / "throughput_scaling.svg").write_text("\n".join(svg) + "\n", encoding="utf-8")
+
+    # Latency P50 & P99.9 SVG
+    y_max_l = max(p[3] for p in rust_pts + cpp_pts) * 1.12
+
+    def yl(v: float) -> float:
+        return mt + ph * (1.0 - v / y_max_l)
+
+    def poly(pts: list[float], color: str, dash: str = "") -> str:
+        coords = " ".join(f"{x_pos(i):.1f},{yl(v):.1f}" for i, v in enumerate(pts))
+        d = f' stroke-dasharray="{dash}"' if dash else ""
+        dots = "".join(f'<circle cx="{x_pos(i):.1f}" cy="{yl(v):.1f}" r="4" fill="{color}"/>' for i, v in enumerate(pts))
+        return f'<polyline fill="none" stroke="{color}" stroke-width="2.4"{d} points="{coords}"/>{dots}'
+
+    svg_l = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" font-family="Inter,system-ui,-apple-system,sans-serif">',
+        f'<rect width="{w}" height="{h}" rx="10" fill="#0d1117"/>',
+        f'<text x="{w/2}" y="28" text-anchor="middle" fill="#e6edf3" font-size="16" font-weight="600">NVIDIA A100 End-to-End Slot Latency (P50 &amp; P99.9) — Rust vs. C++17</text>',
+    ]
+    for i in range(6):
+        val = y_max_l * i / 5.0
+        y = yl(val)
+        svg_l.append(f'<line x1="{ml}" y1="{y:.1f}" x2="{w-mr}" y2="{y:.1f}" stroke="#21262d" stroke-width="1"/>')
+        svg_l.append(f'<text x="{ml-10}" y="{y+4:.1f}" text-anchor="end" fill="#8b949e" font-size="11">{val:,.0f}</text>')
+
+    y500 = yl(500.0)
+    svg_l.append(f'<line x1="{ml}" y1="{y500:.1f}" x2="{w-mr}" y2="{y500:.1f}" stroke="#22c55e" stroke-width="1.3" stroke-dasharray="5,4"/>')
+    svg_l.append(f'<text x="{w-mr-6}" y="{y500-5:.1f}" text-anchor="end" fill="#4ade80" font-size="10">5G NR mu=1 slot budget (500 us)</text>')
+
+    svg_l.append(poly([p[2] for p in rust_pts], "#f97316"))
+    svg_l.append(poly([p[2] for p in cpp_pts], "#38bdf8"))
+    svg_l.append(poly([p[3] for p in rust_pts], "#fb923c", "6,4"))
+    svg_l.append(poly([p[3] for p in cpp_pts], "#7dd3fc", "6,4"))
+
+    for idx, s in enumerate(streams):
+        svg_l.append(f'<text x="{x_pos(idx):.1f}" y="{h - mb + 20}" text-anchor="middle" fill="#c9d1d9" font-size="12">{s} stream{"s" if s > 1 else ""}</text>')
+    svg_l.append(f'<line x1="{ml}" y1="{mt}" x2="{ml}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
+    svg_l.append(f'<line x1="{ml}" y1="{mt+ph}" x2="{w-mr}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
+    svg_l.append(f'<text x="20" y="{mt + ph/2}" text-anchor="middle" fill="#8b949e" font-size="12" transform="rotate(-90 20 {mt + ph/2})">Latency (microseconds)</text>')
+    svg_l.append(f'<line x1="{ml+12}" y1="50" x2="{ml+34}" y2="50" stroke="#f97316" stroke-width="2.5"/><text x="{ml+40}" y="54" fill="#e6edf3" font-size="11">Rust P50</text>')
+    svg_l.append(f'<line x1="{ml+110}" y1="50" x2="{ml+132}" y2="50" stroke="#38bdf8" stroke-width="2.5"/><text x="{ml+138}" y="54" fill="#e6edf3" font-size="11">C++17 P50</text>')
+    svg_l.append(f'<line x1="{ml+220}" y1="50" x2="{ml+242}" y2="50" stroke="#fb923c" stroke-width="2.5" stroke-dasharray="6,4"/><text x="{ml+248}" y="54" fill="#e6edf3" font-size="11">Rust P99.9</text>')
+    svg_l.append(f'<line x1="{ml+330}" y1="50" x2="{ml+352}" y2="50" stroke="#7dd3fc" stroke-width="2.5" stroke-dasharray="6,4"/><text x="{ml+358}" y="54" fill="#e6edf3" font-size="11">C++17 P99.9</text>')
+    svg_l.append("</svg>")
+    (RES / "latency_p50_p999.svg").write_text("\n".join(svg_l) + "\n", encoding="utf-8")
 
 
-def generate_latency_svg(rows: list[dict[str, str]], out_path: Path) -> None:
-    rust_p50 = [(int(r["streams"]), float(r["p50_us"])) for r in rows if r["runtime"] == "rust"]
-    cpp_p50 = [(int(r["streams"]), float(r["p50_us"])) for r in rows if r["runtime"] == "cpp"]
-    rust_p999 = [(int(r["streams"]), float(r["p999_us"])) for r in rows if r["runtime"] == "rust"]
-    cpp_p999 = [(int(r["streams"]), float(r["p999_us"])) for r in rows if r["runtime"] == "cpp"]
-    streams = [s for s, _ in rust_p50]
+def write_snr_parity_svg_and_table(rows: list[dict[str, str]]) -> None:
+    snrs = [float(r["snr_db"]) for r in rows]
+    ber_fp32 = [float(r["ber_fp32"]) for r in rows]
+    ber_trt = [float(r["ber_trt"]) for r in rows]
 
-    w, h = 760, 360
-    ml, mr, mt, mb = 78, 30, 52, 58
-    pw, ph = w - ml - mr, h - mt - mb
-    y_max = max(v for _, v in rust_p999 + cpp_p999) * 1.12
-
-    def x_pos(idx: int) -> float:
-        return ml + (idx + 0.5) * (pw / len(streams))
-
-    def y_pos(val: float) -> float:
-        return mt + ph * (1.0 - val / y_max)
-
-    def polyline(pts: list[tuple[int, float]], color: str, dash: str = "") -> str:
-        coords = " ".join(f"{x_pos(i):.1f},{y_pos(v):.1f}" for i, (_, v) in enumerate(pts))
-        dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
-        circles = "".join(
-            f'<circle cx="{x_pos(i):.1f}" cy="{y_pos(v):.1f}" r="4" fill="{color}"/>'
-            for i, (_, v) in enumerate(pts)
+    tex = [
+        r"\begin{table}[t]",
+        r"\centering",
+        r"\caption{Wireless accuracy parity across $-5$\,dB to $+15$\,dB SNR (100 slots $\times$ 4,032 bits = 403,200 bits per SNR point; 3.63M bits total): FP32 ONNX vs.\ BorrowPHY TensorRT~11.5 engine.}",
+        r"\label{tab:snr-parity}",
+        r"\resizebox{\columnwidth}{!}{%",
+        r"\begin{tabular}{rrrrrr}",
+        r"\toprule",
+        r"SNR (dB) & BER (FP32) & BER (TRT) & LLR MAE & LLR MaxAE & Bit Agree (\%) \\",
+        r"\midrule",
+    ]
+    for r in rows:
+        tex.append(
+            f"{float(r['snr_db']):+.1f} & {float(r['ber_fp32']):.4e} & {float(r['ber_trt']):.4e} & "
+            f"{float(r['llr_mae']):.3e} & {float(r['llr_max_err']):.3e} & {float(r['bit_agreement_pct']):.4f}\\% \\\\"
         )
-        return f'<polyline fill="none" stroke="{color}" stroke-width="2.4"{dash_attr} points="{coords}"/>{circles}'
+    tex.extend([r"\bottomrule", r"\end{tabular}}", r"\end{table}"])
+    (RES / "snr_parity_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
+
+    # Log-scale BER vs SNR SVG
+    w, h = 760, 360
+    ml, mr, mt, mb = 78, 30, 52, 56
+    pw, ph = w - ml - mr, h - mt - mb
+    y_min_log, y_max_log = -3.0, 0.0  # 10^-3 to 10^0
+
+    def xp(s: float) -> float:
+        return ml + pw * (s - (-5.0)) / 20.0
+
+    def yp(b: float) -> float:
+        lb = math.log10(max(b, 1e-3))
+        return mt + ph * (1.0 - (lb - y_min_log) / (y_max_log - y_min_log))
 
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" font-family="Inter,system-ui,-apple-system,sans-serif">',
         f'<rect width="{w}" height="{h}" rx="10" fill="#0d1117"/>',
-        f'<text x="{w/2}" y="28" text-anchor="middle" fill="#e6edf3" font-size="16" font-weight="600">End-to-End Slot Latency (P50 &amp; P99.9) — BorrowPHY Rust vs. C++17</text>',
+        f'<text x="{w/2}" y="28" text-anchor="middle" fill="#e6edf3" font-size="16" font-weight="600">Wireless Accuracy Parity (-5 dB to +15 dB): Sionna FP32 vs. BorrowPHY TensorRT</text>',
     ]
-
-    for i in range(6):
-        val = y_max * i / 5.0
-        y = y_pos(val)
+    for exp in [-3, -2, -1, 0]:
+        y = yp(10 ** exp)
         svg.append(f'<line x1="{ml}" y1="{y:.1f}" x2="{w-mr}" y2="{y:.1f}" stroke="#21262d" stroke-width="1"/>')
-        svg.append(f'<text x="{ml-10}" y="{y+4:.1f}" text-anchor="end" fill="#8b949e" font-size="11">{val:.0f}</text>')
+        svg.append(f'<text x="{ml-10}" y="{y+4:.1f}" text-anchor="end" fill="#8b949e" font-size="11">1e{exp}</text>')
+    for s in snrs:
+        x = xp(s)
+        svg.append(f'<line x1="{x:.1f}" y1="{mt}" x2="{x:.1f}" y2="{mt+ph}" stroke="#161b22" stroke-width="1"/>')
+        svg.append(f'<text x="{x:.1f}" y="{h-mb+20}" text-anchor="middle" fill="#c9d1d9" font-size="11">{s:+.1f}</text>')
 
-    # 5G NR mu=1 500 us reference line
-    y_500 = y_pos(500.0)
-    svg.append(f'<line x1="{ml}" y1="{y_500:.1f}" x2="{w-mr}" y2="{y_500:.1f}" stroke="#22c55e" stroke-width="1.2" stroke-dasharray="5,4"/>')
-    svg.append(f'<text x="{w-mr-6}" y="{y_500-5:.1f}" text-anchor="end" fill="#4ade80" font-size="10">5G NR mu=1 slot budget (500 us)</text>')
-
-    svg.append(polyline(rust_p50, "#f97316"))
-    svg.append(polyline(cpp_p50, "#38bdf8"))
-    svg.append(polyline(rust_p999, "#fb923c", dash="6,4"))
-    svg.append(polyline(cpp_p999, "#7dd3fc", dash="6,4"))
-
-    for idx, s in enumerate(streams):
-        svg.append(f'<text x="{x_pos(idx):.1f}" y="{h - mb + 20}" text-anchor="middle" fill="#c9d1d9" font-size="12">{s} stream{"s" if s > 1 else ""}</text>')
+    p_fp32 = " ".join(f"{xp(s):.1f},{yp(b):.1f}" for s, b in zip(snrs, ber_fp32))
+    p_trt = " ".join(f"{xp(s):.1f},{yp(b):.1f}" for s, b in zip(snrs, ber_trt))
+    svg.append(f'<polyline fill="none" stroke="#38bdf8" stroke-width="3.2" points="{p_fp32}"/>')
+    svg.append(f'<polyline fill="none" stroke="#f97316" stroke-width="2.2" stroke-dasharray="6,4" points="{p_trt}"/>')
+    for s, bf, bt in zip(snrs, ber_fp32, ber_trt):
+        svg.append(f'<circle cx="{xp(s):.1f}" cy="{yp(bf):.1f}" r="5" fill="none" stroke="#38bdf8" stroke-width="2"/>')
+        svg.append(f'<circle cx="{xp(s):.1f}" cy="{yp(bt):.1f}" r="3" fill="#f97316"/>')
 
     svg.append(f'<line x1="{ml}" y1="{mt}" x2="{ml}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
     svg.append(f'<line x1="{ml}" y1="{mt+ph}" x2="{w-mr}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
-    svg.append(f'<text x="20" y="{mt + ph/2}" text-anchor="middle" fill="#8b949e" font-size="12" transform="rotate(-90 20 {mt + ph/2})">Latency (microseconds)</text>')
+    svg.append(f'<text x="{ml + pw/2}" y="{h - 14}" text-anchor="middle" fill="#8b949e" font-size="12">SNR (dB)</text>')
+    svg.append(f'<text x="20" y="{mt + ph/2}" text-anchor="middle" fill="#8b949e" font-size="12" transform="rotate(-90 20 {mt + ph/2})">Bit Error Rate (BER, log10)</text>')
 
-    # Legend
-    svg.append(f'<line x1="{ml+12}" y1="50" x2="{ml+34}" y2="50" stroke="#f97316" stroke-width="2.5"/>')
-    svg.append(f'<text x="{ml+40}" y="54" fill="#e6edf3" font-size="11">Rust P50</text>')
-    svg.append(f'<line x1="{ml+110}" y1="50" x2="{ml+132}" y2="50" stroke="#38bdf8" stroke-width="2.5"/>')
-    svg.append(f'<text x="{ml+138}" y="54" fill="#e6edf3" font-size="11">C++17 P50</text>')
-    svg.append(f'<line x1="{ml+220}" y1="50" x2="{ml+242}" y2="50" stroke="#fb923c" stroke-width="2.5" stroke-dasharray="6,4"/>')
-    svg.append(f'<text x="{ml+248}" y="54" fill="#e6edf3" font-size="11">Rust P99.9</text>')
-    svg.append(f'<line x1="{ml+330}" y1="50" x2="{ml+352}" y2="50" stroke="#7dd3fc" stroke-width="2.5" stroke-dasharray="6,4"/>')
-    svg.append(f'<text x="{ml+358}" y="54" fill="#e6edf3" font-size="11">C++17 P99.9</text>')
+    # Legend + callout badge
+    svg.append(f'<line x1="{w-330}" y1="54" x2="{w-300}" y2="54" stroke="#38bdf8" stroke-width="3"/>')
+    svg.append(f'<text x="{w-292}" y="58" fill="#e6edf3" font-size="11">ONNX FP32 Reference</text>')
+    svg.append(f'<line x1="{w-330}" y1="74" x2="{w-300}" y2="74" stroke="#f97316" stroke-width="2.4" stroke-dasharray="6,4"/>')
+    svg.append(f'<text x="{w-292}" y="78" fill="#e6edf3" font-size="11">BorrowPHY TensorRT 11.5 (99.994–99.999% agree)</text>')
     svg.append("</svg>")
-    out_path.write_text("\n".join(svg) + "\n", encoding="utf-8")
+    (RES / "snr_ber_parity.svg").write_text("\n".join(svg) + "\n", encoding="utf-8")
+
+
+def write_open_loop_table(rows: list[dict[str, str]]) -> None:
+    periods = ["500 ($\\mu=1$ nominal)", "350 ($1.43\\times$ load)", "250 ($\\mu=2$ overload)", "150 ($2.67\\times$ overload)"]
+    tex = [
+        r"\begin{table}[t]",
+        r"\centering",
+        r"\caption{Open-loop paced real-time 5G NR arrival evaluation on NVIDIA A100 (BorrowPHY, 3 streams, 3,000 slots/point, compact 6~RB profile).}",
+        r"\label{tab:open-loop-ran}",
+        r"\resizebox{\columnwidth}{!}{%",
+        r"\begin{tabular}{lrrrrrr}",
+        r"\toprule",
+        r"Arrival Period ($\mu$s) & Offered Rate & P50 ($\mu$s) & P99 ($\mu$s) & P99.9 ($\mu$s) & Max ($\mu$s) & Miss (\%) \\",
+        r"\midrule",
+    ]
+    for p_lbl, r in zip(periods, rows):
+        tex.append(
+            f"{p_lbl} & {float(r['slots_per_sec']):,.1f}/s & {float(r['p50_us']):,.1f} & "
+            f"{float(r['p99_us']):,.1f} & {float(r['p999_us']):,.1f} & {float(r['max_us']):,.1f} & "
+            f"{float(r['deadline_miss_pct']):.2f}\\% \\\\"
+        )
+    tex.extend([r"\bottomrule", r"\end{tabular}}", r"\end{table}"])
+    (RES / "open_loop_ran_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate BorrowPHY paper tables and SVG figures from benchmark CSV")
-    parser.add_argument("csv_path", type=Path, help="Path to rust_vs_cpp_gpu_sweep.csv")
-    parser.add_argument("--out-dir", type=Path, default=Path("docs/results"))
-    args = parser.parse_args()
+    rows_3way = load_csv(RES / "full_3way_gpu_sweep.csv")
+    rows_ol = load_csv(RES / "open_loop_realtime_ran.csv")
+    rows_snr = load_csv(RES / "snr_fp32_vs_trt_parity.csv")
 
-    rows = load_rows(args.csv_path)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-
-    md = emit_markdown_table(rows)
-    tex = emit_latex_table(rows)
-
-    (args.out_dir / "rust_vs_cpp_table.md").write_text(md + "\n", encoding="utf-8")
-    (args.out_dir / "rust_vs_cpp_table.tex").write_text(tex + "\n", encoding="utf-8")
-    generate_throughput_svg(rows, args.out_dir / "throughput_scaling.svg")
-    generate_latency_svg(rows, args.out_dir / "latency_p50_p999.svg")
-    print(md)
-    print(f"\nWrote Markdown, LaTeX, and SVG figures to {args.out_dir}")
+    write_three_way_table_and_svg(rows_3way)
+    write_a100_stream_scaling(rows_3way)
+    write_snr_parity_svg_and_table(rows_snr)
+    write_open_loop_table(rows_ol)
+    print("Generated all v3 A100 SVG figures and LaTeX tables in docs/results/")
 
 
 if __name__ == "__main__":

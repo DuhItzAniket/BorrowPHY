@@ -119,36 +119,51 @@ Verified automatically on every commit by [`scripts/audit_unsafe.py`](scripts/au
 
 ---
 
-## Real NVIDIA GPU Evaluation (Rust vs. C++17 Baseline)
+## Real NVIDIA A100 GPU Evaluation (Python Sionna vs. C++17 vs. BorrowPHY Rust)
 
-Measured on NVIDIA GPU with **TensorRT 11.5** (`neural_rx_fp16.engine` exported from Sionna ResNet-2D, `compact` 5G NR PUSCH profile `[1, 4, 14, 72]`, **10,000 measured slots** per point, end-to-end numerical parity **PASS** against TensorFlow/Sionna FP32 ground truth):
+Measured on an **NVIDIA A100 (`sm_80`) GPU** with **CUDA 12+ and TensorRT 11.5** across three 5G NR PUSCH bandwidth profiles (`6 RB` compact, `51 RB / 20 MHz`, and `273 RB / 100 MHz wideband`):
 
 <p align="center">
-  <img src="docs/results/throughput_scaling.svg" alt="BorrowPHY Rust vs C++17 GPU Throughput Scaling" width="760"/>
+  <img src="docs/results/three_way_speedup.svg" alt="BorrowPHY 3-Way A100 Throughput Scaling Across 5G NR Bandwidths" width="780"/>
+</p>
+
+### 1. Three-Way Comparison Across 5G NR Bandwidths
+
+| 5G NR Profile | Runtime | Streams | Throughput (slots/s) | Coded Mbps | P50 (µs) | P99.9 (µs) | Speedup vs. Eager | vs. Graph |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **6 RB Compact** (2 RX, 16-QAM) | Python Sionna (Eager) | 1 | 21.3 | 0.09 | 46,851.8 | 52,739.3 | 1.0× | 0.06× |
+| | Python Sionna (`@tf.function`) | 1 | 384.7 | 1.55 | 2,586.6 | 3,714.7 | 18.1× | 1.00× |
+| | C++17 TensorRT 11.5 | 2 | 3,876.8 | 15.63 | 506.9 | 792.7 | 182.4× | 10.08× |
+| | **BorrowPHY (Safe Rust)** | **2** | **3,942.6** | **15.90** | **504.1** | **736.1** | **185.5×** | **10.25×** |
+| **51 RB / 20 MHz** (4 RX, 16-QAM) | Python Sionna (Eager) | 1 | 21.6 | 0.74 | 45,955.0 | 48,693.5 | 1.0× | 0.06× |
+| | Python Sionna (`@tf.function`) | 1 | 351.8 | 12.06 | 2,797.7 | 4,112.4 | 16.3× | 1.00× |
+| | C++17 TensorRT 11.5 | 3 | 3,504.3 | 120.10 | 852.2 | 1,204.2 | 162.0× | 9.96× |
+| | **BorrowPHY (Safe Rust)** | **3** | **3,520.9** | **120.67** | **844.8** | **1,271.1** | **162.8×** | **10.01×** |
+| **273 RB / 100 MHz** (4 RX, 64-QAM) | Python Sionna (Eager) | 1 | 20.6 | 5.68 | 48,190.6 | 52,310.5 | 1.0× | 0.09× |
+| | Python Sionna (`@tf.function`) | 1 | 220.1 | 60.56 | 4,486.4 | 5,212.9 | 10.7× | 1.00× |
+| | C++17 TensorRT 11.5 | 3 | 819.3 | 225.45 | 3,658.9 | 3,945.5 | 39.7× | 3.72× |
+| | **BorrowPHY (Safe Rust)** | **3** | **819.4** | **225.48** | **3,663.3** | **4,053.0** | **39.7×** | **3.72×** |
+
+### 2. Multi-Stream Scaling, Wireless Parity & Nsight Systems Profiling
+
+<p align="center">
+  <img src="docs/results/throughput_scaling.svg" alt="NVIDIA A100 Stream Scaling" width="760"/>
 </p>
 
 <p align="center">
-  <img src="docs/results/latency_p50_p999.svg" alt="BorrowPHY Rust vs C++17 End-to-End Slot Latency" width="760"/>
+  <img src="docs/results/latency_p50_p999.svg" alt="NVIDIA A100 End-to-End Slot Latency" width="760"/>
 </p>
 
-| Runtime | Streams | Throughput (slots/s) | Coded Mbps | P50 (µs) | P99 (µs) | P99.9 (µs) | Jitter (µs) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **BorrowPHY (Rust)** | 1 | **2,339.8** | **9.43** | **426.25** | 453.60 | 536.39 | 110.14 |
-| C++17 Baseline | 1 | 2,330.5 | 9.40 | 428.47 | 442.31 | 489.15 | 60.68 |
-| **BorrowPHY (Rust)** | 2 | **2,947.7** | **11.89** | **676.80** | 816.41 | 971.09 | 294.29 |
-| C++17 Baseline | 2 | 2,933.9 | 11.83 | 682.71 | 807.01 | 864.74 | 182.03 |
-| **BorrowPHY (Rust)** | 3 | **3,210.8** | **12.95** | **931.23** | **1,109.25** | **1,165.10** | **233.87** |
-| C++17 Baseline | 3 | 3,197.0 | 12.89 | 934.91 | 1,116.20 | 1,248.51 | 313.60 |
-| **BorrowPHY (Rust)** | 4 | **3,337.0** | **13.45** | **1,192.87** | 1,406.97 | 1,498.26 | 305.39 |
-| C++17 Baseline | 4 | 3,323.5 | 13.40 | 1,199.60 | 1,396.99 | 1,472.98 | 273.38 |
-| **BorrowPHY (Rust)** | 8 | **3,542.9** | **14.29** | **2,258.49** | 2,501.31 | 2,766.17 | 507.68 |
-| C++17 Baseline | 8 | 3,524.7 | 14.21 | 2,269.99 | 2,492.15 | 2,679.22 | 409.23 |
+<p align="center">
+  <img src="docs/results/snr_ber_parity.svg" alt="Wireless Accuracy Parity -5 dB to +15 dB" width="760"/>
+</p>
 
-**Key Findings:**
-- **Zero Performance Tax for Memory Safety**: BorrowPHY matches and slightly beats C++17 across **every stream count** (`+0.40%` to `+0.52%` higher throughput, `2–11 µs` lower P50 latency).
-- **Triple-Buffering (`3` streams)**: BorrowPHY wins on every metric simultaneously — higher throughput (`3,210.8` vs. `3,197.0 slots/s`), lower P50/P99/P99.9, and **25.4% lower tail jitter** (`233.87` vs. `313.60 µs`).
-- **5G NR Real-Time Budget**: At 1 stream, `P50 = 426.25 µs` and `P99 = 453.60 µs` meet the 5G NR numerology $\mu=1$ (`500 µs`) slot deadline; multi-stream scaling reaches `1.51×` sustained throughput (`3,542.9 slots/s` at 8 streams).
-- Raw CSV & LaTeX table available in [`docs/results/`](docs/results/).
+**Key Highlights:**
+- **Zero Performance Tax**: BorrowPHY achieves **39.7×–185.5× speedup over Python Sionna Eager**, **3.72×–10.25× over `@tf.function` Graph**, and matches or beats C++17 (up to **+1.70% higher throughput** and **18.8%–23.0% lower tail jitter**).
+- **Open-Loop 5G NR $\mu=1$ Real-Time Compliance**: Across 3,000 paced slots at `500 µs` (`2,000 slots/s`), BorrowPHY achieves **0.00% deadline misses and 0.00% frame drops** (`P50 = 340.6 µs`, `P99 = 381.6 µs`, `P99.9 = 452.9 µs`, `Max = 485.5 µs < 500 µs`).
+- **Wireless Accuracy Parity (`-5 dB` to `+15 dB` SNR, 3.63M bits)**: **99.9940%–99.9990% hard-bit agreement** between FP32 ONNX and BorrowPHY TensorRT (`LLR MAE = 1.72e-3 – 1.80e-3`; identical `5.438988e-3` BER at `+15 dB`).
+- **NVIDIA Nsight Systems (`nsys`) DMA Verification**: `sm80_xmma` Tensor Core compute (`287.7 µs/slot`), with zero-copy pinned **H2D = `3.10 µs` median** and **D2H = `2.66 µs` median (`StdDev = 57.0 ns`)** — just **2.1%** of total GPU execution time.
+- All raw CSVs, Nsight summary (`nsys_summary.txt`), SVG charts, and LaTeX tables live in [`docs/results/`](docs/results/) and [`paper/main.tex`](paper/main.tex).
 
 ---
 

@@ -1,0 +1,21 @@
+\begin{table}[t]
+\centering
+\caption{Wireless accuracy parity across $-5$\,dB to $+15$\,dB SNR (100 slots $\times$ 4,032 bits = 403,200 bits per SNR point; 3.63M bits total): FP32 ONNX vs.\ BorrowPHY TensorRT~11.5 engine.}
+\label{tab:snr-parity}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{rrrrrr}
+\toprule
+SNR (dB) & BER (FP32) & BER (TRT) & LLR MAE & LLR MaxAE & Bit Agree (\%) \\
+\midrule
+-5.0 & 3.3241e-01 & 3.3240e-01 & 1.801e-03 & 1.385e-02 & 99.9955\% \\
+-2.5 & 2.8086e-01 & 2.8084e-01 & 1.790e-03 & 1.608e-02 & 99.9940\% \\
++0.0 & 2.2358e-01 & 2.2357e-01 & 1.773e-03 & 1.468e-02 & 99.9948\% \\
++2.5 & 1.6543e-01 & 1.6543e-01 & 1.757e-03 & 1.388e-02 & 99.9943\% \\
++5.0 & 1.1406e-01 & 1.1406e-01 & 1.748e-03 & 1.425e-02 & 99.9950\% \\
++7.5 & 6.7522e-02 & 6.7520e-02 & 1.739e-03 & 1.255e-02 & 99.9953\% \\
++10.0 & 3.4125e-02 & 3.4120e-02 & 1.725e-03 & 1.447e-02 & 99.9960\% \\
++12.5 & 1.4353e-02 & 1.4348e-02 & 1.724e-03 & 1.286e-02 & 99.9980\% \\
++15.0 & 5.4390e-03 & 5.4390e-03 & 1.721e-03 & 1.399e-02 & 99.9990\% \\
+\bottomrule
+\end{tabular}}
+\end{table}

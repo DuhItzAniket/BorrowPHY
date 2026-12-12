@@ -1,0 +1,25 @@
+\begin{table*}[t]
+\centering
+\caption{Three-way NVIDIA A100 GPU comparison across 5G NR PUSCH bandwidths: Native Python Sionna (Eager \& \texttt{@tf.function}), C++17 TensorRT~11.5, and BorrowPHY (Safe Rust + TensorRT~11.5). Peak multi-stream throughput shown for C++/Rust.}
+\label{tab:three-way-wideband}
+\begin{tabular}{llrrrrrrr}
+\toprule
+5G NR Profile & Runtime & Streams & Slots/s & Coded Mbps & P50 ($\mu$s) & P99.9 ($\mu$s) & Speedup vs.\ Eager & vs.\ Graph \\
+\midrule
+6 RB (Compact, 2 RX, 16-QAM) & Python Sionna (Eager) & 1 & 21.2 & 0.09 & 46,851.8 & 52,739.3 & 1.0$\times$ & 0.06$\times$ \\
+ & Python Sionna (Graph) & 1 & 384.7 & 1.55 & 2,586.6 & 3,714.7 & 18.1$\times$ & 1.00$\times$ \\
+ & C++17 TensorRT & 2 & 3,876.8 & 15.63 & 506.9 & 792.7 & 182.4$\times$ & 10.08$\times$ \\
+ & \textbf{BorrowPHY (Rust)} & 2 & 3,942.6 & 15.90 & 504.1 & 736.1 & 185.5$\times$ & 10.25$\times$ \\
+\midrule
+51 RB (20 MHz, 4 RX, 16-QAM) & Python Sionna (Eager) & 1 & 21.6 & 0.74 & 45,955.0 & 48,693.5 & 1.0$\times$ & 0.06$\times$ \\
+ & Python Sionna (Graph) & 1 & 351.8 & 12.06 & 2,797.7 & 4,112.4 & 16.3$\times$ & 1.00$\times$ \\
+ & C++17 TensorRT & 4 & 3,528.5 & 120.93 & 1,123.8 & 1,543.9 & 163.1$\times$ & 10.03$\times$ \\
+ & \textbf{BorrowPHY (Rust)} & 3 & 3,520.9 & 120.67 & 844.8 & 1,271.1 & 162.8$\times$ & 10.01$\times$ \\
+\midrule
+273 RB (100 MHz, 4 RX, 64-QAM) & Python Sionna (Eager) & 1 & 20.6 & 5.68 & 48,190.6 & 52,310.5 & 1.0$\times$ & 0.09$\times$ \\
+ & Python Sionna (Graph) & 1 & 220.1 & 60.56 & 4,486.4 & 5,212.9 & 10.7$\times$ & 1.00$\times$ \\
+ & C++17 TensorRT & 3 & 819.3 & 225.45 & 3,658.9 & 3,945.5 & 39.7$\times$ & 3.72$\times$ \\
+ & \textbf{BorrowPHY (Rust)} & 3 & 819.4 & 225.48 & 3,663.3 & 4,053.0 & 39.7$\times$ & 3.72$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table*}

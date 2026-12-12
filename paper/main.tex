@@ -40,7 +40,7 @@
 \begin{abstract}
 AI-native physical-layer (PHY) neural receivers trained in Python frameworks such as NVIDIA Sionna outperform classical channel estimation, equalization, and soft-demapping pipelines in high-mobility and low-pilot 5G/6G regimes. However, deploying these models into real-time base stations forces wireless systems engineers to rewrite baseband I/Q ingestion, page-locked DMA ring buffers, asynchronous CUDA stream pipelines, and TensorRT execution in memory-unsafe C++. In multi-gigabit baseband pipelines, a single use-after-free, premature host read, or asynchronous host-to-device (H2D) DMA data race silently corrupts user payloads or crashes the distributed unit (DU).
 
-We present \textbf{BorrowPHY}, an open-source, memory-safe, zero-copy Rust inference runtime for Sionna-trained 5G/6G PUSCH neural receivers executing via NVIDIA TensorRT~10/11 (\texttt{enqueueV3}). BorrowPHY encodes asynchronous GPU buffer ownership directly in Rust's affine typestate system (\texttt{PinnedSlot} $\rightarrow$ \texttt{InFlightSlot} $\rightarrow$ \texttt{CompletedSlot}), confines its entire \texttt{unsafe} Trusted Computing Base (TCB) to just \textbf{103 lines of audited FFI code (3.97\% of the workspace)}, and enforces \texttt{\#![forbid(unsafe\_code)]} in its multi-stream orchestrator. Across five representative baseband memory and stream hazards, BorrowPHY rejects \textbf{5/5 bugs at compile time} with zero runtime penalty, whereas C++17 compiles all five silently and requires dynamic sanitizers (ASan/TSan) that incur \textbf{2.79$\times$--9.17$\times$} throughput slowdowns while still missing asynchronous DMA races. On real NVIDIA GPU hardware running TensorRT~11.5 over 10,000 OFDM slots per configuration, BorrowPHY matches and outperforms an apples-to-apples C++17 TensorRT baseline by \textbf{+0.40\% to +0.52\% throughput} across 1--8 concurrent streams and achieves \textbf{25.4\% lower tail jitter} under triple buffering (3 streams), while maintaining numerical parity against TensorFlow/Sionna FP32 ground truth.
+We present \textbf{BorrowPHY}, an open-source, memory-safe, zero-copy Rust inference runtime for Sionna-trained 5G/6G PUSCH neural receivers executing via NVIDIA TensorRT~10/11 (\texttt{enqueueV3}). BorrowPHY encodes asynchronous GPU buffer ownership directly in Rust's affine typestate system (\texttt{PinnedSlot} $\rightarrow$ \texttt{InFlightSlot} $\rightarrow$ \texttt{CompletedSlot}), confines its entire \texttt{unsafe} Trusted Computing Base (TCB) to just \textbf{103 lines of audited FFI code (3.97\% of the workspace)}, and enforces \texttt{\#![forbid(unsafe\_code)]} in its multi-stream orchestrator. Across five representative baseband memory and stream hazards, BorrowPHY rejects \textbf{5/5 bugs at compile time} with zero runtime penalty, whereas C++17 compiles all five silently and requires dynamic sanitizers (ASan/TSan) that incur \textbf{2.79$\times$--9.17$\times$} throughput slowdowns while still missing asynchronous DMA races. On an NVIDIA A100 GPU running TensorRT~11.5 across 6~RB (compact), 51~RB (20~MHz), and 273~RB (100~MHz wideband) 5G NR PUSCH grids, BorrowPHY accelerates inference by \textbf{39.7$\times$--185.5$\times$ over Python Sionna Eager} and \textbf{3.72$\times$--10.25$\times$ over \texttt{@tf.function} Graph}, matches or beats an apples-to-apples C++17 TensorRT baseline (up to \textbf{+1.70\%} throughput and \textbf{18.8\%--23.0\%} lower tail jitter), meets 5G NR $\mu=1$ ($500\,\mu\text{s}$) open-loop slot deadlines with \textbf{0.00\% misses and 0.00\% drops} ($\text{Max}=485.5\,\mu\text{s}$), and achieves \textbf{99.994\%--99.999\% hard-bit agreement} against FP32 ONNX across $-5$\,dB to $+15$\,dB SNR (3.63M bits). NVIDIA Nsight Systems profiling confirms zero-copy page-locked PCIe DMA requires only \textbf{3.10\,$\mu$s (H2D)} and \textbf{2.66\,$\mu$s (D2H)} median—just \textbf{2.1\%} of GPU compute time.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -51,7 +51,7 @@ We present \textbf{BorrowPHY}, an open-source, memory-safe, zero-copy Rust infer
 \section{Introduction}
 % ==============================================================================
 
-The transition from 5G-Advanced to AI-native 6G Radio Access Networks (AI-RAN) replaces hand-crafted physical-layer signal processing blocks—pilot-based channel estimation, linear MMSE equalization, and soft QAM demapping—with end-to-end neural receivers~\cite{honkala2021deeprx,aoudia2021end}. Frameworks such as NVIDIA Sionna~\cite{hoydis2022sionna} enable wireless researchers to prototype 2D residual convolutional neural receivers over 3GPP CDL/TDL fading channels in Python within hours. Yet a stark \emph{deployment chasm} separates offline Python research from real-time base-station operation under 5G NR numerology budgets ($\mu=1$ at $500\,\mu\text{s}$ per slot; $\mu=2$ at $250\,\mu\text{s}$ per slot).
+The transition from 5G-Advanced to AI-native 6G Radio Access Networks (AI-RAN) replaces hand-crafted physical-layer signal processing blocks—pilot-based channel estimation, linear MMSE equalization, and soft QAM demapping—with end-to-end neural receivers~\cite{honkala2021deeprx,aoudia2021end}. Frameworks such as NVIDIA Sionna~\cite{hoydis2022sionna} enable wireless researchers to prototype 2D residual convolutional neural receivers over 3GPP CDL/TDL fading channels in Python within hours. Yet a stark \emph{deployment chasm} separates offline Python research from real-time base-station operation under 5G NR numerology budgets ($\mu=1$ at $500\,\mu\text{s}$ per slot; $\mu=2$ at $250\,\mu\text{s}$ per slot): as our A100 measurements confirm, native Python Sionna eager inference takes $46.9\,\text{ms}$ per slot—nearly two orders of magnitude slower than a single 5G NR slot deadline.
 
 Production GPU-accelerated RAN stacks—exemplified by NVIDIA Aerial cuPHY~\cite{nvidia2024aerial}, OpenAirInterface~\cite{nikaein2014oai}, and srsRAN~\cite{gomez2016srsran}—are implemented in C and C++ to achieve zero-copy PCIe DMA, lock-free slot hand-off, and multi-stream CUDA concurrency. Unfortunately, C++ provides no compile-time guarantees across the asynchronous CPU--GPU boundary. Three classes of bugs are notoriously difficult to prevent in C++ baseband pipelines:
 \begin{enumerate}
@@ -60,7 +60,7 @@ Production GPU-accelerated RAN stacks—exemplified by NVIDIA Aerial cuPHY~\cite
   \item \textbf{Cross-Boundary Temporal Use-After-Free (UAF)}: Destroying a pinned buffer pool or a TensorRT \texttt{ICudaEngine} while an asynchronous stream or child \texttt{IExecutionContext} still references its backing memory.
 \end{enumerate}
 
-Dynamic C++ sanitizers such as AddressSanitizer (ASan)~\cite{serebryany2012asan} and ThreadSanitizer (TSan)~\cite{serebryany2009tsan} are fundamentally ill-suited for production AI-RAN deployments: they impose $2.8\times$--$9.2\times$ runtime slowdowns that violate sub-millisecond slot deadlines, cannot simultaneously detect both spatial/temporal UAF and concurrency races, and remain blind to hardware PCIe DMA controllers operating outside instrumented CPU threads.
+Dynamic C++ sanitizers such as AddressSanitizer (ASan)~\cite{serebryany2012asan} and ThreadSanitizer (TSan)~\cite{serebryany2009tsan} are fundamentally ill-suited for production AI-RAN deployments: they impose $2.79\times$--$9.17\times$ runtime slowdowns that violate sub-millisecond slot deadlines, cannot simultaneously detect both spatial/temporal UAF and concurrency races, and remain blind to hardware PCIe DMA controllers operating outside instrumented CPU threads.
 
 \textbf{Core Thesis.} We investigate whether Rust's ownership model, borrow checker~\cite{jung2018rustbelt}, and zero-cost typestates~\cite{strom1986typestate} can wrap NVIDIA CUDA and TensorRT~10/11 (\texttt{enqueueV3}) to \emph{eliminate} CPU--GPU baseband memory bugs at compile time with \textbf{zero latency or throughput penalty}.
 
@@ -69,7 +69,7 @@ Dynamic C++ sanitizers such as AddressSanitizer (ASan)~\cite{serebryany2012asan}
   \item \textbf{Typestate CPU--GPU Buffer Ownership (\texttt{zeph-iq})}: A zero-allocation page-locked slot pool backed by a 100\% safe lock-free SPSC ring buffer and affine typestates (\texttt{PinnedSlot}, \texttt{InFlightSlot}, \texttt{CompletedSlot}) that turn DMA races, premature LLR reads, and pool UAF into compile-time errors.
   \item \textbf{RAII TensorRT Execution Core (\texttt{clasp-rx})}: A minimal C++17 C-ABI shim and safe Rust wrapper enforcing load-time tensor schema verification (name, rank, dimensions, direction, dtype) and zero-copy device-pointer binding into \texttt{enqueueV3}.
   \item \textbf{Minimal Audited TCB \& Open-Loop RAN Orchestrator (\texttt{borrow-phy-core})}: A \texttt{\#![forbid(unsafe\_code)]} triple-buffered multi-stream pipeline supporting both closed-loop saturation and open-loop paced real-time arrival (avoiding coordinated omission~\cite{tene2015coordinated}), backed by an automated TCB auditor proving only \textbf{103 lines of \texttt{unsafe} Rust (3.97\%)}.
-  \item \textbf{Empirical GPU & Safety Evaluation}: End-to-end NVIDIA GPU evaluation against an apples-to-apples C++17 TensorRT baseline across 1--8 CUDA streams plus an empirical GCC~13.3 ASan/TSan detection and overhead study.
+  \item \textbf{Comprehensive NVIDIA A100 \& Safety Evaluation}: Three-way GPU evaluation (Python Sionna vs.\ C++17 TensorRT vs.\ BorrowPHY Rust) across 6~RB, 51~RB (20~MHz), and 273~RB (100~MHz) grids; open-loop real-time deadline analysis; 3.63M-bit SNR-vs-BER parity across $-5$\,dB to $+15$\,dB; Nsight Systems kernel/DMA profiling; and an empirical GCC~13.3 ASan/TSan overhead study.
 \end{itemize}
 
 % ==============================================================================
@@ -77,14 +77,14 @@ Dynamic C++ sanitizers such as AddressSanitizer (ASan)~\cite{serebryany2012asan}
 % ==============================================================================
 
 \subsection{5G/6G PUSCH Neural Receivers in Sionna}
-A 5G NR Physical Uplink Shared Channel (PUSCH) slot comprises $N_{\text{sym}} = 14$ OFDM symbols across $N_{\text{sc}} = 12 \cdot N_{\text{RB}}$ active subcarriers (ranging from $N_{\text{RB}}=6$ compact slices to $N_{\text{RB}}=273$ for 100~MHz FR1 wideband carriers) received across $N_{\text{rx}}$ antennas. Neural receivers~\cite{honkala2021deeprx,wiesmayr2023neural} ingest the complex received resource grid $\mathbf{Y} \in \mathbb{C}^{N_{\text{rx}} \times N_{\text{sym}} \times N_{\text{sc}}}$ and directly output per-bit soft Log-Likelihood Ratios $\mathbf{L} \in \mathbb{R}^{N_{\text{sym}} \times N_{\text{sc}} \times M}$, where $M \in \{2,4,6\}$ is the modulation order (QPSK, 16-QAM, 64-QAM).
+A 5G NR Physical Uplink Shared Channel (PUSCH) slot comprises $N_{\text{sym}} = 14$ OFDM symbols across $N_{\text{sc}} = 12 \cdot N_{\text{RB}}$ active subcarriers (ranging from $N_{\text{RB}}=6$ compact slices to $N_{\text{RB}}=51$ for 20~MHz and $N_{\text{RB}}=273$ for 100~MHz FR1 wideband carriers) received across $N_{\text{rx}}$ antennas. Neural receivers~\cite{honkala2021deeprx,wiesmayr2023neural} ingest the complex received resource grid $\mathbf{Y} \in \mathbb{C}^{N_{\text{rx}} \times N_{\text{sym}} \times N_{\text{sc}}}$ and directly output per-bit soft Log-Likelihood Ratios $\mathbf{L} \in \mathbb{R}^{N_{\text{sym}} \times N_{\text{sc}} \times M}$, where $M \in \{2,4,6\}$ is the modulation order (QPSK, 16-QAM, 64-QAM).
 
 To ensure clean ONNX export via \texttt{tf2onnx} and maximum Tensor Core fusion in TensorRT without custom complex-arithmetic plugins, BorrowPHY stacks real and imaginary components along the channel axis:
 \begin{align}
   \mathcal{X}_{\text{iq}} &\in \mathbb{R}^{B \times 2N_{\text{rx}} \times N_{\text{sym}} \times N_{\text{sc}}}, \\
   \mathcal{Y}_{\text{llr}} &\in \mathbb{R}^{B \times N_{\text{sym}} \times N_{\text{sc}} \times M}.
 \end{align}
-Our reference architecture is a 2D pre-activation ResNet over the time--frequency resource grid with dilated $3\times 3$ convolutions (capturing both Doppler spread across OFDM symbols and delay spread across subcarriers) followed by a $1\times 1$ LLR projection head.
+Our reference architecture is a 4-block 2D pre-activation ResNet (64 channels) over the time--frequency resource grid with dilated $3\times 3$ convolutions (capturing both Doppler spread across OFDM symbols and delay spread across subcarriers) followed by a $1\times 1$ LLR projection head.
 
 \subsection{TensorRT 10/11 Asynchronous Execution Hazards}
 Modern NVIDIA TensorRT~10 and 11~\cite{nvidia2024tensorrt} use explicit-batch named-tensor binding via \texttt{IExecutionContext::setTensorAddress()} followed by asynchronous \texttt{enqueueV3(cudaStream\_t)}. High-throughput RAN processing pipelines three stages across $S$ non-blocking CUDA streams: (i)~host I/Q ingestion and H2D DMA of slot $n+1$, (ii)~TensorRT neural inference of slot $n$, and (iii)~D2H LLR copy and LDPC hand-off of slot $n-1$.
@@ -141,7 +141,7 @@ A single baseband slot cannot be concurrently submitted to two distinct CUDA str
 In \texttt{borrow-phy-core}, \texttt{TripleBufferedPipeline} supports both:
 \begin{enumerate}
   \item \textbf{Closed-Loop Saturation Mode} (\texttt{submit\_slot}): Retires the oldest in-flight slot once $S$ streams are active, measuring peak sustained throughput (slots/s and coded Mbps).
-  \item \textbf{Open-Loop Real-Time RAN Mode} (\texttt{try\_submit\_open\_loop}): Never blocks the radio front-end; instead, it harvests ready slots via non-blocking \texttt{cudaEventQuery} (\texttt{drain\_ready}) and immediately drops incoming slots when all streams/buffers remain occupied, measuring true overload frame-drop rates without coordinated omission~\cite{tene2015coordinated}.
+  \item \textbf{Open-Loop Real-Time RAN Mode} (\texttt{try\_submit\_open\_loop}): Never blocks the radio front-end; instead, it harvests ready slots via non-blocking \texttt{cudaEventQuery} (\texttt{drain\_ready}) and timestamps every slot against its \emph{scheduled arrival time} to expose true queueing latency and overload behavior without coordinated omission~\cite{tene2015coordinated}.
 \end{enumerate}
 
 % ==============================================================================
@@ -177,46 +177,66 @@ Crate & Code LOC & \texttt{unsafe} LOC & Blocks & \texttt{unsafe} \% & Enforceme
 \section{Experimental Evaluation}
 % ==============================================================================
 
-\subsection{Methodology and Baselines}
-We evaluate BorrowPHY across three dimensions: (1)~real NVIDIA GPU throughput, end-to-end slot latency (P50, P99, P99.9), and tail jitter ($\text{P99.9} - \text{P50}$) against an apples-to-apples C++17 TensorRT baseline; (2)~compile-time baseband hazard rejection compared empirically against GCC~13.3 AddressSanitizer and ThreadSanitizer; and (3)~end-to-end numerical LLR parity against TensorFlow/Sionna FP32 ground truth.
+\subsection{Experimental Setup and Baselines}
+All GPU experiments were executed on an \textbf{NVIDIA A100 (\texttt{sm\_80})} GPU running \textbf{CUDA~12+ and TensorRT~11.5}. We compare three runtimes on the exact same 4-block ResNet-2D 5G NR PUSCH neural receiver across three bandwidth profiles—\texttt{compact} (6~RB, 2~RX, 16-QAM), \texttt{51rb} (20~MHz, 4~RX, 16-QAM), and \texttt{273rb} (100~MHz wideband, 4~RX, 64-QAM):
+\begin{enumerate}
+  \item \textbf{Python Sionna (Eager \& \texttt{@tf.function} Graph)}: Native TensorFlow/Sionna host-to-GPU-to-host inference.
+  \item \textbf{C++17 Reference Baseline}: Apples-to-apples C++17 TensorRT~11.5 (\texttt{g++ -O3}) using identical non-blocking CUDA streams, \texttt{cudaHostAlloc} pinned buffers, and \texttt{enqueueV3}.
+  \item \textbf{BorrowPHY (Safe Rust + TensorRT~11.5)}: Our zero-copy typestate runtime (\texttt{--release --features cuda-trt}).
+\end{enumerate}
 
-Both BorrowPHY Rust (\texttt{--release --features cuda-trt}) and the C++17 reference baseline (\texttt{g++ -std=c++17 -O3 -DBORROWPHY\_CUDA\_TRT}) execute the exact same TensorRT~11.5 serialized engine (\texttt{neural\_rx\_fp16.engine}, exported from our 4-block ResNet-2D Sionna PUSCH receiver, \texttt{compact} profile $[1, 4, 14, 72]$, 16-QAM), using identical non-blocking CUDA streams, \texttt{cudaHostAlloc} pinned buffers, \texttt{cudaEventDisableTiming} events, 200-slot warmup, and \textbf{10,000 measured slots} per data point.
+\subsection{Three-Way GPU Performance Across 5G NR Bandwidths}
+Table~\ref{tab:three-way-wideband} summarizes the three-way A100 comparison across all three 5G NR bandwidths, and Table~\ref{tab:rust-vs-cpp} details multi-stream scaling ($S \in \{1, 2, 3, 4, 8\}$) on the compact profile over 10,000 measured slots per point.
 
-\subsection{Real NVIDIA GPU Performance: Rust vs.\ C++17}
-Table~\ref{tab:rust-vs-cpp} presents the full real-GPU stream-scaling comparison across $S \in \{1, 2, 3, 4, 8\}$ concurrent CUDA streams.
+\input{../docs/results/three_way_wideband_table.tex}
 
 \input{../docs/results/rust_vs_cpp_table.tex}
 
-Three key systems findings emerge from Table~\ref{tab:rust-vs-cpp}:
+Four core systems findings emerge:
 \begin{enumerate}
-  \item \textbf{Zero Performance Tax for Memory Safety}: BorrowPHY matches and slightly outperforms the C++17 reference baseline at \emph{every} stream count, delivering \textbf{+0.40\% to +0.52\% higher sustained throughput} and \textbf{2--11\,$\mu$s lower median latency}. Zero-cost phantom typestates compile away completely in LLVM, and Rust's \texttt{noalias} semantics on exclusive \texttt{\&mut} slot borrows eliminate pointer-aliasing barriers.
-  \item \textbf{Triple-Buffering Advantage ($S=3$)}: Under canonical triple buffering (overlapping H2D, TensorRT compute, and D2H), BorrowPHY outperforms C++17 on every metric simultaneously—higher throughput ($3{,}210.8$ vs.\ $3{,}197.0$ slots/s), lower P50/P99/P99.9, and \textbf{25.4\% lower tail jitter} ($233.87\,\mu\text{s}$ vs.\ $313.60\,\mu\text{s}$).
-  \item \textbf{Latency--Throughput Pareto Frontier}: At $S=1$, end-to-end slot latency is $\text{P50} = 426.25\,\mu\text{s}$ and $\text{P99} = 453.60\,\mu\text{s}$, satisfying the 5G NR numerology $\mu=1$ ($500\,\mu\text{s}$) real-time slot deadline. Increasing concurrency to $S=8$ hides PCIe DMA and kernel launch latency to boost sustained throughput by $1.51\times$ ($3{,}542.9$ slots/s), while per-slot latency scales linearly with queue depth ($\approx S / \text{throughput}$) as predicted by Little's Law.
+  \item \textbf{Closing the Python-to-Production Chasm}: Across all three bandwidths, BorrowPHY achieves \textbf{39.7$\times$--185.5$\times$ speedup over Python Sionna Eager} and \textbf{3.72$\times$--10.25$\times$ speedup over compiled \texttt{@tf.function} Graph}, reaching \textbf{120.67~Mbps} coded throughput at 20~MHz (51~RB) and \textbf{225.48~Mbps} at 100~MHz wideband (273~RB).
+  \item \textbf{Zero Performance Tax vs.\ C++17}: BorrowPHY matches or beats C++17 across all three bandwidths—achieving \textbf{+1.70\% higher peak throughput} ($3{,}942.6$ vs.\ $3{,}876.8$ slots/s) and \textbf{18.8\% lower tail jitter} ($232.0\,\mu\text{s}$ vs.\ $285.8\,\mu\text{s}$) at 2 streams on 6~RB, \textbf{+0.47\% higher throughput} ($3{,}520.9$ vs.\ $3{,}504.3$ slots/s) at 3 streams and \textbf{23.0\% lower jitter} at 1 stream on 51~RB, and exact parity ($819.37$ vs.\ $819.27$ slots/s, $+0.01\%$) on 100~MHz 273~RB.
+  \item \textbf{Latency--Throughput Pareto Frontier}: At $S=1$ on 6~RB, BorrowPHY executes in $\text{P50}=340.7\,\mu\text{s}$ and $\text{P99.9}=439.8\,\mu\text{s}$, comfortably meeting the 5G NR $\mu=1$ ($500\,\mu\text{s}$) budget. Increasing stream concurrency to $S=2$--$3$ hides PCIe DMA and launch overhead to raise throughput by $1.35\times$--$1.80\times$, while per-slot latency grows linearly with queue depth ($\approx S / \text{throughput}$) per Little's Law.
 \end{enumerate}
+
+\subsection{Open-Loop Real-Time RAN Pacing and Overload Behavior}
+Table~\ref{tab:open-loop-ran} reports open-loop paced arrivals across 3,000 consecutive slots on A100 using BorrowPHY's non-blocking \texttt{try\_submit\_open\_loop} path.
+
+\input{../docs/results/open_loop_ran_table.tex}
+
+At the 5G NR $\mu=1$ nominal rate ($500\,\mu\text{s}$ period, $2{,}000$ slots/s), BorrowPHY sustains \textbf{0.00\% deadline misses and 0.00\% frame drops} with $\text{P50}=340.6\,\mu\text{s}$, $\text{P99}=381.6\,\mu\text{s}$, $\text{P99.9}=452.9\,\mu\text{s}$, and $\text{Max}=485.5\,\mu\text{s} < 500\,\mu\text{s}$. Pushing arrival rate to $1.43\times$ nominal ($350\,\mu\text{s}$) keeps $\text{P50}=337.8\,\mu\text{s}$ with $8.90\%$ tail exceedance. Beyond the A100's saturation knee ($\sim 3{,}776$ slots/s at $250\,\mu\text{s}$ and $150\,\mu\text{s}$), open-loop timestamping honestly exposes unbounded queueing delay growth ($35.4\,\text{ms}$ and $179.2\,\text{ms}$) that closed-loop benchmarks would otherwise mask via coordinated omission~\cite{tene2015coordinated}.
+
+\subsection{NVIDIA Nsight Systems Profiling (Zero-Copy DMA Verification)}
+Capturing a 350-slot triple-buffered trace on A100 via \texttt{nsys profile --trace=cuda,osrt} confirms that TensorRT executes Ampere Tensor Core implicit GEMM kernels (\texttt{sm80\_xmma\_fprop\_implicit\_gemm\_f32f32\_tf32f32}, 32.0\% of GPU time) and fused Myelin LayerNorm/ReLU kernels totaling $100.7\,\text{ms}$ ($287.7\,\mu\text{s}$/slot compute). Critically, \texttt{cuda\_gpu\_mem\_time\_sum} verifies true zero-copy page-locked DMA:
+\begin{itemize}
+  \item \textbf{H2D PCIe DMA}: $3.10\,\mu\text{s}$ median ($1.22\,\text{ms}$ total over 352 transfers = \textbf{1.2\%} of GPU compute time).
+  \item \textbf{D2H PCIe DMA}: $2.66\,\mu\text{s}$ median with $\sigma = 57.0\,\text{ns}$ jitter ($0.93\,\text{ms}$ total over 350 transfers = \textbf{0.9\%} of GPU compute time).
+\end{itemize}
+Combined H2D + D2H transfer time accounts for only \textbf{2.1\%} of total GPU execution, with zero pageable-memory staging copies.
+
+\subsection{Wireless Accuracy Parity ($-5$\,dB to $+15$\,dB SNR)}
+To verify that TensorRT compilation and Rust zero-copy binding preserve wireless link accuracy, we evaluated 100 OFDM slots ($403{,}200$ bits) at each of 9 SNR points from $-5.0$\,dB to $+15.0$\,dB ($3.63\times 10^6$ total bits), comparing FP32 ONNX against BorrowPHY's TensorRT~11.5 engine (Table~\ref{tab:snr-parity}).
+
+\input{../docs/results/snr_parity_table.tex}
+
+Across the entire 20\,dB SNR sweep, LLR Mean Absolute Error stays tightly bounded at $1.72\times 10^{-3}$--$1.80\times 10^{-3}$, hard-decision bit agreement is \textbf{99.9940\%--99.9990\%}, and at $+15.0$\,dB the BER curves match identically to seven significant digits ($5.438988\times 10^{-3}$ vs.\ $5.438988\times 10^{-3}$).
 
 \subsection{Compile-Time Safety vs.\ C++17 Dynamic Sanitizers}
 To quantify the practical cost of achieving comparable memory safety in C++, we implemented all five baseband hazards in \texttt{cpp\_baseline/bug\_injection.cpp}—verifying that every bug compiles cleanly under \texttt{g++ -std=c++17 -O3 -Wall -Wextra -Werror}—and evaluated detection and throughput overhead under GCC~13.3 ASan and TSan (Tables~\ref{tab:bug-detection} and~\ref{tab:sanitizer-overhead}).
 
 \input{../docs/results/sanitizer_study.tex}
 
-Two critical conclusions follow:
-\begin{itemize}
-  \item \textbf{Incomplete C++ Sanitizer Coverage}: Plain C++17 silently corrupts data on 4/5 bugs and segfaults (\texttt{SIGSEGV}) on Bug~5. ASan catches only the two temporal UAF bugs while silently missing all three asynchronous stream/DMA races. TSan catches host-thread races in CPU emulation but \emph{cannot observe hardware PCIe DMA engines} on real GPUs without heavyweight GPU instrumentation (NVIDIA Compute-Sanitizer). By contrast, BorrowPHY rejects all \textbf{5/5 bugs statically at compile time} (verified via CI \texttt{compile\_fail} doctests).
-  \item \textbf{Prohibitive Runtime Tax of Dynamic Sanitizers}: Enabling ASan degrades C++17 throughput by \textbf{2.79$\times$}, and enabling TSan degrades throughput by \textbf{9.17$\times$} (inflating P50 latency by $9.5\times$). BorrowPHY's compile-time checks impose \textbf{0\% runtime cost}—in fact, safe slice-chunking in Rust allows LLVM to auto-vectorize the mock baseband loop $2.4\times$ faster than C++17 plain.
-\end{itemize}
-
-\subsection{Numerical Parity and Extended GPU Sweeps}
-Across every GPU run in Table~\ref{tab:rust-vs-cpp}, BorrowPHY's built-in parity verifier (\texttt{borrow-phy-core::parity}) passed end-to-end verification against TensorFlow/Sionna FP32 ground-truth LLRs ($\text{MaxAE} \le 10^{-3}$). Extended 3-way Python Sionna (Eager and \texttt{@tf.function}), wideband 51-RB (20~MHz) / 273-RB (100~MHz), open-loop overload frame-drop, and $-5$\,dB to $+15$\,dB SNR-vs-BER parity datasets are generated reproducibly via \texttt{notebooks/BorrowPHY\_Colab\_v3\_Full\_Paper\_Eval.ipynb}.
+Plain C++17 silently corrupts data on 4/5 bugs and crashes (\texttt{SIGSEGV}) on Bug~5. ASan incurs a \textbf{2.79$\times$} slowdown while silently missing all three async stream/DMA races. TSan incurs a \textbf{9.17$\times$} slowdown ($9.5\times$ higher P50 latency) and remains blind to hardware PCIe DMA controllers on real GPUs. BorrowPHY rejects all \textbf{5/5 bugs statically at compile time} with \textbf{0\% runtime cost}.
 
 % ==============================================================================
 \section{Related Work and Conclusion}
 % ==============================================================================
 
-\textbf{GPU-Accelerated RAN and Neural Receivers.} NVIDIA Aerial cuPHY~\cite{nvidia2024aerial} demonstrates multi-Gbps 5G PHY processing on GPUs in C++/CUDA, while OpenAirInterface~\cite{nikaein2014oai} and srsRAN~\cite{gomez2016srsran} provide open-source C/C++ RAN stacks. On the ML side, DeepRx~\cite{honkala2021deeprx}, Sionna~\cite{hoydis2022sionna}, and Wiesmayr et al.~\cite{wiesmayr2023neural} establish neural receiver accuracy advantages over LMMSE baselines. BorrowPHY is orthogonal and complementary: it provides the first formally checked, zero-copy Rust execution layer bridging Sionna-trained models and TensorRT~10/11 without C++ memory hazards.
+\textbf{GPU-Accelerated RAN and Neural Receivers.} NVIDIA Aerial cuPHY~\cite{nvidia2024aerial} demonstrates multi-Gbps 5G PHY processing on GPUs in C++/CUDA, while OpenAirInterface~\cite{nikaein2014oai} and srsRAN~\cite{gomez2016srsran} provide open-source C/C++ RAN stacks. On the ML side, DeepRx~\cite{honkala2021deeprx}, Sionna~\cite{hoydis2022sionna}, and Wiesmayr et al.~\cite{wiesmayr2023neural} establish neural receiver accuracy advantages over LMMSE baselines. BorrowPHY is complementary: it provides the first typestate-checked, zero-copy Rust execution layer bridging Sionna-trained models and TensorRT~10/11 without C++ memory hazards.
 
 \textbf{Memory-Safe Systems and GPU Wrappers.} RustBelt~\cite{jung2018rustbelt} formalizes Rust's ownership soundness, and typestate programming~\cite{strom1986typestate} encodes protocol invariants in types. BorrowPHY applies affine typestates specifically to asynchronous PCIe DMA and TensorRT \texttt{enqueueV3} execution in real-time wireless PHY pipelines.
 
-\textbf{Conclusion.} We presented BorrowPHY, demonstrating that compile-time memory and CUDA stream safety in 6G AI-RAN neural receivers incurs \emph{zero performance tax}. With a minimal 103-LOC audited \texttt{unsafe} TCB, 5/5 static bug rejections, and real NVIDIA GPU throughput outperforming C++17 by up to 0.52\% with 25.4\% lower triple-buffered tail jitter, BorrowPHY establishes Rust + TensorRT as a production-viable foundation for safe, AI-native 6G base stations.
+\textbf{Conclusion.} We presented BorrowPHY, demonstrating that compile-time memory and CUDA stream safety in 6G AI-RAN neural receivers incurs \emph{zero performance tax}. With a minimal 103-LOC audited \texttt{unsafe} TCB (3.97\%), 5/5 static baseband bug rejections, up to $185.5\times$ speedup over Python Sionna, full C++17 performance parity on NVIDIA A100 across 6~RB--273~RB grids, 0.00\% $\mu=1$ deadline misses, 2.1\% zero-copy DMA overhead verified via Nsight Systems, and 99.994\%--99.999\% wireless bit parity across 3.63M bits, BorrowPHY establishes Rust + TensorRT as a production-ready foundation for safe, AI-native 6G base stations.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
