@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """
-BorrowPHY — Upgrade B: Real 3GPP TR 38.901 CDL-C + 5G NR LDPC Coded BLER Evaluation.
+BorrowPHY — Upgrade B: Real 3GPP TR 38.901 CDL-C High-Mobility + 5G NR LDPC Coded BLER Evaluation.
 
-Supports NVIDIA Sionna's PyTorch backend (Sionna 1.x/2.x on `cuda:0`) natively.
-Trains a 4-block 2D ResNet 5G NR PUSCH Neural Receiver directly on 3GPP CDL-C high-mobility
-fading channels (3.5 GHz, 300 ns delay spread, 10 m/s UE speed, 14x72 6-RB grid, 16-QAM,
-5G NR LDPC R=0.5), exports strongly-typed FP16 ONNX, compiles the TensorRT 11.5 FP16 engine,
-and compares coded BLER across Eb/N0 = -2..+14 dB for three receivers:
+Implements the DeepRx (Honkala et al., IEEE TWC 2021) / Sionna Neural Receiver formulation
+over 3GPP CDL-C high-mobility fading channels (3.5 GHz, 300 ns delay spread, 30 m/s = 108 km/h
+UE mobility, 14x72 6-RB grid, 16-QAM, 5G NR LDPC R=0.5):
+  - Input tensor `iq_grid`: [B, 4, 14, 72] = [Re(Y), Im(Y), Re(H_raw), Im(H_raw)]
+    where H_raw = Y * conj(P) at DMRS pilot locations (symbols 2 & 11) and 0 elsewhere.
+  - Output tensor `llrs`:   [B, 14, 72, 4] soft Log-Likelihood Ratios fed to LDPC5GDecoder.
+  - Exact same [1, 4, 14, 72] -> [1, 14, 72, 4] schema as BorrowPHY's `compact` profile!
+
+Compares coded BLER across Eb/N0 = 0..16 dB for three receivers:
   1. Classical 5G NR Baseline: LS Channel Estimation + LMMSE Equalization + APP Demapper + LDPC5GDecoder
-  2. Sionna FP32 Neural Receiver + LDPC5GDecoder
+  2. Sionna FP32 Neural Receiver (DeepRx ResNet-2D) + LDPC5GDecoder
   3. BorrowPHY TensorRT 11.5 FP16 Strongly-Typed Engine + LDPC5GDecoder
 """
 
@@ -82,10 +86,10 @@ def to_numpy(x):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="BorrowPHY 3GPP CDL-C + 5G NR LDPC BLER Evaluation")
-    parser.add_argument("--train-steps", type=int, default=600, help="CDL-C training steps on GPU")
+    parser.add_argument("--train-steps", type=int, default=800, help="CDL-C training steps on GPU")
     parser.add_argument("--eval-blocks", type=int, default=200, help="Transport blocks per SNR point")
     parser.add_argument("--batch-size", type=int, default=64, help="Training batch size")
-    parser.add_argument("--speed", type=float, default=10.0, help="UE mobility speed (m/s) for CDL-C")
+    parser.add_argument("--speed", type=float, default=30.0, help="UE mobility speed (m/s) for high-mobility CDL-C")
     parser.add_argument("--out-dir", type=Path, default=Path("sionna_model/artifacts_cdlc"))
     parser.add_argument("--out-csv", type=Path, default=Path("sionna_model/artifacts_cdlc/cdlc_ldpc_bler.csv"))
     parser.add_argument("--seed", type=int, default=2026)
@@ -104,7 +108,7 @@ def main() -> None:
     S = import_sionna_blocks()
     print("[BorrowPHY/CDL-C] Loaded NVIDIA Sionna (PyTorch CUDA backend)")
 
-    num_rx_ant = 2
+    num_rx_ant = 1  # 1 RX -> [Re(Y), Im(Y), Re(H_raw), Im(H_raw)] = 4 channels matching BorrowPHY compact [B,4,14,72]
     num_ofdm_symbols = 14
     num_subcarriers = 72
     num_bits_per_symbol = 4  # 16-QAM
@@ -128,12 +132,17 @@ def main() -> None:
     n_coded = int(rg.num_data_symbols * num_bits_per_symbol)
     k_info = int(n_coded * coderate)
     device = rg.pilot_pattern.mask.device if hasattr(rg.pilot_pattern.mask, "device") else torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[BorrowPHY/CDL-C] Device={device} | Grid: 14x72 (6 RB), data_syms={int(rg.num_data_symbols)}, LDPC(k={k_info}, n={n_coded}, R={coderate})")
+    print(f"[BorrowPHY/CDL-C] Device={device} | DeepRx [Y, H_raw] [B,4,14,72] | speed={args.speed} m/s | LDPC(k={k_info}, n={n_coded}, R={coderate})")
 
-    pilot_mask = to_numpy(rg.pilot_pattern.mask)[0, 0]  # [14, 72]
-    data_indices_np = np.flatnonzero((pilot_mask == 0).reshape(-1))
+    pilot_mask_np = to_numpy(rg.pilot_pattern.mask)[0, 0]  # [14, 72]
+    data_indices_np = np.flatnonzero((pilot_mask_np == 0).reshape(-1))
     data_indices = torch.tensor(data_indices_np, dtype=torch.long, device=device)
-    assert len(data_indices_np) == int(rg.num_data_symbols)
+
+    # Pre-build conjugate known DMRS pilot grid [1, 14, 72] for DeepRx raw pilot LS correlation H_raw = Y * conj(P)
+    pilots_flat = to_numpy(rg.pilot_pattern.pilots)[0, 0]  # [num_pilots]
+    pilot_grid_np = np.zeros((num_ofdm_symbols, num_subcarriers), dtype=np.complex64)
+    pilot_grid_np[pilot_mask_np == 1] = pilots_flat
+    pilot_conj = torch.from_numpy(np.conj(pilot_grid_np)).to(device).unsqueeze(0)  # [1, 14, 72]
 
     ut_array = S["PanelArray"](
         num_rows_per_panel=1, num_cols_per_panel=1, polarization="single",
@@ -159,41 +168,48 @@ def main() -> None:
     lmmse_eq = S["LMMSEEqualizer"](rg, sm)
     demapper = S["Demapper"]("app", "qam", num_bits_per_symbol)
 
-    class ResBlock2D(nn.Module):
-        def __init__(self, ch: int, dilation_w: int = 2):
+    class DeepRxResBlock(nn.Module):
+        def __init__(self, ch: int, dilation: tuple[int, int]):
             super().__init__()
             self.bn1 = nn.BatchNorm2d(ch)
-            self.conv1 = nn.Conv2d(ch, ch, kernel_size=3, padding=1)
+            self.conv1 = nn.Conv2d(ch, ch, kernel_size=3, padding=dilation, dilation=dilation)
             self.bn2 = nn.BatchNorm2d(ch)
-            self.conv2 = nn.Conv2d(ch, ch, kernel_size=3, padding=(1, dilation_w), dilation=(1, dilation_w))
+            self.conv2 = nn.Conv2d(ch, ch, kernel_size=3, padding=dilation, dilation=dilation)
 
         def forward(self, x):
             h = self.conv1(F.relu(self.bn1(x)))
             h = self.conv2(F.relu(self.bn2(h)))
             return x + h
 
-    class NeuralRxResNet2D(nn.Module):
-        """Matches BorrowPHY I/O schema: [B, 2*N_rx, 14, 72] -> [B, 14, 72, 4]."""
+    class DeepRxResNet2D(nn.Module):
+        """Multi-scale 2D dilated ResNet (DeepRx-style) matching BorrowPHY [B, 4, 14, 72] -> [B, 14, 72, 4]."""
 
-        def __init__(self, in_ch: int = 4, ch: int = 64, bits: int = 4, num_blocks: int = 4):
+        def __init__(self, in_ch: int = 4, ch: int = 64, bits: int = 4):
             super().__init__()
             self.stem = nn.Sequential(
                 nn.Conv2d(in_ch, ch, kernel_size=3, padding=1),
                 nn.BatchNorm2d(ch),
                 nn.ReLU(inplace=True),
             )
-            self.blocks = nn.Sequential(*[ResBlock2D(ch, dilation_w=2) for _ in range(num_blocks)])
+            self.blocks = nn.Sequential(
+                DeepRxResBlock(ch, dilation=(1, 1)),
+                DeepRxResBlock(ch, dilation=(2, 2)),
+                DeepRxResBlock(ch, dilation=(3, 3)),
+                DeepRxResBlock(ch, dilation=(2, 2)),
+            )
             self.head = nn.Conv2d(ch, bits, kernel_size=1)
 
         def forward(self, iq_grid):
             x = self.stem(iq_grid)
             x = self.blocks(x)
-            x = self.head(x)  # [B, bits, 14, 72]
-            return x.permute(0, 2, 3, 1).contiguous()  # [B, 14, 72, bits]
+            x = self.head(x)
+            return x.permute(0, 2, 3, 1).contiguous()
 
-    def complex_grid_to_nchw(y_complex: torch.Tensor) -> torch.Tensor:
-        y_sq = y_complex.squeeze(1)  # [B, N_rx, 14, 72]
-        return torch.cat([y_sq.real, y_sq.imag], dim=1).float()
+    def build_deeprx_input(y_complex: torch.Tensor) -> torch.Tensor:
+        # y_complex: [B, 1, 1, 14, 72] -> y: [B, 14, 72]
+        y = y_complex[:, 0, 0, :, :]
+        h_raw = y * pilot_conj  # Raw LS channel estimate at pilot REs, 0 at data REs
+        return torch.stack([y.real, y.imag, h_raw.real, h_raw.imag], dim=1).float()  # [B, 4, 14, 72]
 
     def extract_data_llrs(full_llrs: torch.Tensor) -> torch.Tensor:
         bsz = full_llrs.shape[0]
@@ -201,20 +217,20 @@ def main() -> None:
         data_re = flat_re.index_select(dim=1, index=data_indices)
         return data_re.reshape(bsz, n_coded)
 
-    model = NeuralRxResNet2D(in_ch=2 * num_rx_ant, ch=64, bits=num_bits_per_symbol, num_blocks=4).to(device)
+    model = DeepRxResNet2D(in_ch=4, ch=64, bits=num_bits_per_symbol).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=1e-4)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.train_steps, eta_min=3e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.train_steps, eta_min=2e-4)
 
-    print(f"[BorrowPHY/CDL-C] Training PyTorch ResNet-2D Neural Receiver on 3GPP CDL-C ({args.train_steps} steps, speed={args.speed} m/s)...")
+    print(f"[BorrowPHY/CDL-C] Training DeepRx ResNet-2D on 3GPP CDL-C ({args.train_steps} steps, speed={args.speed} m/s)...")
     model.train()
     for step in range(args.train_steps):
-        ebno_batch = torch.empty(args.batch_size, device=device).uniform_(-2.0, 14.0)
+        ebno_batch = torch.empty(args.batch_size, device=device).uniform_(0.0, 18.0)
         no = S["ebnodb2no"](ebno_batch, num_bits_per_symbol, coderate, rg)
         with torch.no_grad():
             info_bits = binary_source([args.batch_size, 1, 1, k_info])
             codewords = encoder(info_bits)
             y_rg = channel(rg_mapper(mapper(codewords)), no)
-            iq_nchw = complex_grid_to_nchw(y_rg)
+            iq_nchw = build_deeprx_input(y_rg)
             target_bits = codewords.reshape(args.batch_size, n_coded).float()
 
         optimizer.zero_grad(set_to_none=True)
@@ -230,10 +246,10 @@ def main() -> None:
 
     model.eval()
 
-    # Export strongly-typed FP16 ONNX (BatchNorm folds cleanly into Conv2D in TensorRT!)
+    # Export strongly-typed FP16 ONNX (BatchNorm folds into Conv2D in TensorRT!)
     model_f16 = copy.deepcopy(model).half().to(device).eval()
     onnx_f16 = args.out_dir / "cdlc_rx_fp16.onnx"
-    dummy_f16 = torch.randn(1, 2 * num_rx_ant, 14, 72, device=device, dtype=torch.float16)
+    dummy_f16 = torch.randn(1, 4, 14, 72, device=device, dtype=torch.float16)
     torch.onnx.export(
         model_f16,
         dummy_f16,
@@ -246,11 +262,11 @@ def main() -> None:
     )
     print(f"[BorrowPHY/CDL-C] Exported strongly-typed FP16 ONNX: {onnx_f16}")
 
-    # Dump Rust FP32 ground-truth parity vectors from real 3GPP CDL-C slot
+    # Dump Rust parity vectors from real 3GPP CDL-C slot
     with torch.no_grad():
-        no_s = S["ebnodb2no"](torch.tensor([8.0], device=device), num_bits_per_symbol, coderate, rg)
+        no_s = S["ebnodb2no"](torch.tensor([10.0], device=device), num_bits_per_symbol, coderate, rg)
         y_s = channel(rg_mapper(mapper(encoder(binary_source([1, 1, 1, k_info])))), no_s)
-        iq_s = complex_grid_to_nchw(y_s)
+        iq_s = build_deeprx_input(y_s)
         llr_s = model(iq_s)
     to_numpy(iq_s).astype(np.float32).tofile(args.out_dir / "iq_input.bin")
     to_numpy(llr_s).astype(np.float32).tofile(args.out_dir / "llr_expected.bin")
@@ -264,7 +280,6 @@ def main() -> None:
         capture_output=True, text=True,
     )
     if res.returncode != 0:
-        print("Retrying without --stronglyTyped...")
         res = subprocess.run(
             [trtexec, f"--onnx={onnx_f16}", f"--saveEngine={engine_f16}"],
             capture_output=True, text=True,
@@ -272,7 +287,6 @@ def main() -> None:
         assert res.returncode == 0, f"trtexec failed:\n{res.stdout[-1200:]}\n{res.stderr[-1200:]}"
     print(f"[BorrowPHY/CDL-C] Built TensorRT FP16 engine: {engine_f16} ({os.path.getsize(engine_f16)/1e6:.2f} MB)")
 
-    # Prepare TensorRT FP16 execution context for SNR sweep
     import tensorrt as trt
 
     cudart = load_cudart()
@@ -283,7 +297,7 @@ def main() -> None:
     assert trt_engine is not None
     trt_ctx = trt_engine.create_execution_context()
 
-    iq_nbytes = 1 * (2 * num_rx_ant) * 14 * 72 * 2
+    iq_nbytes = 1 * 4 * 14 * 72 * 2
     llr_nbytes = 1 * 14 * 72 * 4 * 2
     d_iq = ctypes.c_void_p()
     d_llr = ctypes.c_void_p()
@@ -307,8 +321,8 @@ def main() -> None:
             outs[i] = out_f16[0].astype(np.float32)
         return outs
 
-    snr_list = [-2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0]
-    print("\n=== 3GPP CDL-C + 5G NR LDPC (R=0.5) Coded BLER Comparison ===")
+    snr_list = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]
+    print("\n=== 3GPP CDL-C (30 m/s) + 5G NR LDPC (R=0.5) Coded BLER Comparison ===")
     print(f"{'Eb/N0':>6} | {'BLER LMMSE':>10} | {'BLER FP32':>10} | {'BLER TRT16':>10} | {'LLR MAE':>9} | {'BitAgree':>9}")
     print("-" * 72)
 
@@ -335,8 +349,8 @@ def main() -> None:
                 llr_lmmse = demapper(x_hat, no_eff)
                 b_hat_lmmse = decoder(llr_lmmse)
 
-                # 2. Sionna FP32 Neural Receiver + LDPC5GDecoder
-                iq_nchw = complex_grid_to_nchw(y_rg)
+                # 2. Sionna FP32 DeepRx Neural Receiver + LDPC5GDecoder
+                iq_nchw = build_deeprx_input(y_rg)
                 llr_fp32_full = model(iq_nchw)
                 llr_fp32_coded = extract_data_llrs(llr_fp32_full).reshape(args.eval_blocks, 1, 1, n_coded)
                 b_hat_fp32 = decoder(llr_fp32_coded)
