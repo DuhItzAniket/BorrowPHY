@@ -206,13 +206,19 @@ Table~\ref{tab:open-loop-ran} reports open-loop paced arrivals across 3,000 cons
 
 At the 5G NR $\mu=1$ nominal rate ($500\,\mu\text{s}$ period, $2{,}000$ slots/s), BorrowPHY sustains \textbf{0.00\% deadline misses and 0.00\% frame drops} with $\text{P50}=340.6\,\mu\text{s}$, $\text{P99}=381.6\,\mu\text{s}$, $\text{P99.9}=452.9\,\mu\text{s}$, and $\text{Max}=485.5\,\mu\text{s} < 500\,\mu\text{s}$. Pushing arrival rate to $1.43\times$ nominal ($350\,\mu\text{s}$) keeps $\text{P50}=337.8\,\mu\text{s}$ with $8.90\%$ tail exceedance. Beyond the A100's saturation knee ($\sim 3{,}776$ slots/s at $250\,\mu\text{s}$ and $150\,\mu\text{s}$), open-loop timestamping honestly exposes unbounded queueing delay growth ($35.4\,\text{ms}$ and $179.2\,\text{ms}$) that closed-loop benchmarks would otherwise mask via coordinated omission~\cite{tene2015coordinated}.
 
-\subsection{NVIDIA Nsight Systems Profiling (Zero-Copy DMA Verification)}
-Capturing a 350-slot triple-buffered trace on A100 via \texttt{nsys profile --trace=cuda,osrt} confirms that TensorRT executes Ampere Tensor Core implicit GEMM kernels (\texttt{sm80\_xmma\_fprop\_implicit\_gemm\_f32f32\_tf32f32}, 32.0\% of GPU time) and fused Myelin LayerNorm/ReLU kernels totaling $100.7\,\text{ms}$ ($287.7\,\mu\text{s}$/slot compute). Critically, \texttt{cuda\_gpu\_mem\_time\_sum} verifies true zero-copy page-locked DMA:
+\subsection{NVIDIA Nsight Systems Profiling and Strongly-Typed FP16 DMA}
+Table~\ref{tab:fp16-vs-tf32} compares TF32/FP32 execution against strongly-typed FP16 Tensor Cores (\texttt{trtexec --stronglyTyped}) paired with BorrowPHY's native half-bandwidth \texttt{F16} pinned DMA path (\texttt{SlotPool::new\_with\_dtype(SampleDtype::F16)}), and Table~\ref{tab:nsys-fp16} breaks down both modes under NVIDIA Nsight Systems (\texttt{nsys profile --trace=cuda,osrt}).
+
+\input{../docs/results/fp16_vs_tf32_table.tex}
+
+\input{../docs/results/nsys_fp16_table.tex}
+
+Strongly-typed FP16 + half-bandwidth DMA yields three critical hardware wins on A100:
 \begin{itemize}
-  \item \textbf{H2D PCIe DMA}: $3.10\,\mu\text{s}$ median ($1.22\,\text{ms}$ total over 352 transfers = \textbf{1.2\%} of GPU compute time).
-  \item \textbf{D2H PCIe DMA}: $2.66\,\mu\text{s}$ median with $\sigma = 57.0\,\text{ns}$ jitter ($0.93\,\text{ms}$ total over 350 transfers = \textbf{0.9\%} of GPU compute time).
+  \item \textbf{True Ampere FP16 Tensor Cores}: Primary convolution GEMM kernel time drops from $11.46\,\mu\text{s}$ (\texttt{sm80\_xmma\_f32f32\_tf32f32}) to \textbf{7.39\,$\mu$s} (\texttt{sm80\_xmma\_f16f16\_f16f16\_f16})—a \textbf{1.55$\times$} kernel speedup—reducing total GPU compute per slot by \textbf{25.9\%} ($287.7\,\mu\text{s} \rightarrow 213.1\,\mu\text{s}$).
+  \item \textbf{Verified Half-Bandwidth Pinned PCIe DMA}: Median H2D DMA latency falls by \textbf{1.94$\times$} ($3.10\,\mu\text{s} \rightarrow 1.60\,\mu\text{s}$), D2H drops to $2.24\,\mu\text{s}$ ($\sigma = 75.9\,\text{ns}$), and total DMA accounts for only \textbf{1.88\%} of GPU execution time with zero pageable-memory staging copies.
+  \item \textbf{Full 20~MHz Real-Time $\mu=1$ Compliance & 201.7$\times$ Speedup}: FP16 boosts 6~RB compact throughput to \textbf{4,285.8~slots/s} (\textbf{201.7$\times$} over Python Sionna Eager, \textbf{11.14$\times$} over \texttt{@tf.function}), cuts 20~MHz (51~RB, $S=1$) latency from $509.7\,\mu\text{s}$ to \textbf{447.2\,$\mu$s} ($\text{P99}=462.6\,\mu\text{s} < 500\,\mu\text{s}$, unlocking real-time 5G NR $\mu=1$ compliance at full 20~MHz bandwidth while beating C++17 by $+0.99\%$), reaches \textbf{137.74~Mbps} at 20~MHz ($S=4$) and \textbf{226.54~Mbps} at 100~MHz (273~RB, $S=3$), and sustains the full $4{,}000$~slots/s $\mu=2$ open-loop arrival rate ($3{,}999.6$~slots/s, $0.00\%$ frame drops) on 6~RB.
 \end{itemize}
-Combined H2D + D2H transfer time accounts for only \textbf{2.1\%} of total GPU execution, with zero pageable-memory staging copies.
 
 \subsection{Wireless Accuracy Parity ($-5$\,dB to $+15$\,dB SNR)}
 To verify that TensorRT compilation and Rust zero-copy binding preserve wireless link accuracy, we evaluated 100 OFDM slots ($403{,}200$ bits) at each of 9 SNR points from $-5.0$\,dB to $+15.0$\,dB ($3.63\times 10^6$ total bits), comparing FP32 ONNX against BorrowPHY's TensorRT~11.5 engine (Table~\ref{tab:snr-parity}).

@@ -1,0 +1,18 @@
+\begin{table*}[t]
+\centering
+\caption{Strongly-typed FP16 Tensor Cores (\texttt{sm80\_xmma\_f16f16}) + half-bandwidth FP16 pinned DMA vs.\ TF32/FP32 on NVIDIA A100 (BorrowPHY Safe Rust vs.\ C++17).}
+\label{tab:fp16-vs-tf32}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+5G NR Profile ($S$) & \multicolumn{2}{c}{BorrowPHY TF32} & \multicolumn{2}{c}{BorrowPHY FP16} & \multicolumn{2}{c}{C++17 FP16} & FP16 vs.\ TF32 & Latency $\Delta$ \\
+ & Slots/s & P50 ($\mu$s) & Slots/s & P50 ($\mu$s) & Slots/s & P50 ($\mu$s) & Throughput & (P50) \\
+\midrule
+6 RB Compact ($S=1$) & 2,925.1 & 340.7 & \textbf{3,718.9} & \textbf{267.8} & 3,722.1 & 268.0 & \textbf{+27.1\%} & -21.4\% \\
+6 RB Compact ($S=2$) & 3,942.6 & 504.1 & \textbf{4,285.8} & \textbf{463.2} & 4,367.7 & 453.3 & \textbf{+8.7\%} & -8.1\% \\
+51 RB / 20~MHz ($S=1$) & 1,952.2 & 509.7 & \textbf{2,233.6} & \textbf{447.2} & 2,211.7 & 451.8 & \textbf{+14.4\%} & -12.3\% \\
+51 RB / 20~MHz ($S=4$) & 3,419.2 & 1,146.9 & \textbf{4,019.1} & \textbf{978.1} & 4,084.3 & 975.0 & \textbf{+17.5\%} & -14.7\% \\
+273 RB / 100~MHz ($S=1$) & 646.8 & 1,542.7 & \textbf{732.6} & \textbf{1,364.1} & 729.5 & 1,370.1 & \textbf{+13.3\%} & -11.6\% \\
+273 RB / 100~MHz ($S=3$) & 819.4 & 3,663.3 & \textbf{823.2} & \textbf{3,639.1} & 822.8 & 3,641.2 & \textbf{+0.5\%} & -0.7\% \\
+\bottomrule
+\end{tabular}
+\end{table*}

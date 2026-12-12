@@ -1,0 +1,17 @@
+\begin{table}[t]
+\centering
+\caption{NVIDIA Nsight Systems (\texttt{nsys}) A100 profiling (350 slots, 3 streams, compact 6~RB): TF32/FP32 vs.\ Strongly-Typed FP16 + half-bandwidth pinned DMA.}
+\label{tab:nsys-fp16}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrr}
+\toprule
+Nsight Metric & TF32 / FP32 I/O & FP16 Strongly-Typed & Improvement \\
+\midrule
+Primary GEMM Kernel (avg) & 11.46\,$\mu$s (\texttt{tf32}) & \textbf{7.39\,$\mu$s} (\texttt{f16}) & \textbf{1.55$\times$ faster} \\
+Total GPU Compute / Slot & 287.7\,$\mu$s & \textbf{213.1\,$\mu$s} & \textbf{$-25.9\%$} \\
+H2D Pinned DMA (median) & 3.10\,$\mu$s (16\,KB) & \textbf{1.60\,$\mu$s} (8\,KB) & \textbf{1.94$\times$ faster} \\
+D2H Pinned DMA (median) & 2.66\,$\mu$s (16\,KB) & \textbf{2.24\,$\mu$s} (8\,KB) & \textbf{$-15.8\%$} \\
+Total DMA \% of GPU Time & 2.13\% & \textbf{1.88\%} & \textbf{Zero staging} \\
+\bottomrule
+\end{tabular}}
+\end{table}

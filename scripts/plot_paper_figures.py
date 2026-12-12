@@ -363,6 +363,127 @@ def write_open_loop_table(rows: list[dict[str, str]]) -> None:
     (RES / "open_loop_ran_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
 
 
+def write_fp16_comparison_and_nsys(rows_tf32: list[dict[str, str]], rows_fp16: list[dict[str, str]]) -> None:
+    def find(rows: list[dict[str, str]], rt: str, prof: str, st: int) -> dict[str, str]:
+        return next(r for r in rows if r["runtime"] == rt and r["profile"] == prof and int(r["streams"]) == st)
+
+    # 1. LaTeX Table: Strongly-Typed FP16 vs. TF32/FP32 across 6/51/273 RB on A100
+    tex = [
+        r"\begin{table*}[t]",
+        r"\centering",
+        r"\caption{Strongly-typed FP16 Tensor Cores (\texttt{sm80\_xmma\_f16f16}) + half-bandwidth FP16 pinned DMA vs.\ TF32/FP32 on NVIDIA A100 (BorrowPHY Safe Rust vs.\ C++17).}",
+        r"\label{tab:fp16-vs-tf32}",
+        r"\begin{tabular}{lrrrrrrrrr}",
+        r"\toprule",
+        r"5G NR Profile ($S$) & \multicolumn{2}{c}{BorrowPHY TF32} & \multicolumn{2}{c}{BorrowPHY FP16} & \multicolumn{2}{c}{C++17 FP16} & FP16 vs.\ TF32 & Latency $\Delta$ \\",
+        r" & Slots/s & P50 ($\mu$s) & Slots/s & P50 ($\mu$s) & Slots/s & P50 ($\mu$s) & Throughput & (P50) \\",
+        r"\midrule",
+    ]
+    configs = [
+        ("compact", 1, "6 RB Compact ($S=1$)"),
+        ("compact", 2, "6 RB Compact ($S=2$)"),
+        ("51rb", 1, "51 RB / 20~MHz ($S=1$)"),
+        ("51rb", 4, "51 RB / 20~MHz ($S=4$)"),
+        ("273rb", 1, "273 RB / 100~MHz ($S=1$)"),
+        ("273rb", 3, "273 RB / 100~MHz ($S=3$)"),
+    ]
+    bar_items = []
+    for prof, st, lbl in configs:
+        r32 = find(rows_tf32, "rust", prof, st)
+        r16 = find(rows_fp16, "rust", prof, st)
+        c16 = find(rows_fp16, "cpp", prof, st)
+        t32, p32 = float(r32["slots_per_sec"]), float(r32["p50_us"])
+        t16, p16 = float(r16["slots_per_sec"]), float(r16["p50_us"])
+        ct16, cp16 = float(c16["slots_per_sec"]), float(c16["p50_us"])
+        gain_pct = (t16 / t32 - 1.0) * 100.0
+        lat_pct = (p16 / p32 - 1.0) * 100.0
+        tex.append(
+            f"{lbl} & {t32:,.1f} & {p32:,.1f} & \\textbf{{{t16:,.1f}}} & \\textbf{{{p16:,.1f}}} & "
+            f"{ct16:,.1f} & {cp16:,.1f} & \\textbf{{+{gain_pct:.1f}\\%}} & {lat_pct:+.1f}\\% \\\\"
+        )
+        if st == 1:
+            bar_items.append((prof, p32, p16, cp16))
+    tex.extend([r"\bottomrule", r"\end{tabular}", r"\end{table*}"])
+    (RES / "fp16_vs_tf32_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
+
+    # 2. Nsight Systems FP32 vs FP16 Kernel & Half-Bandwidth DMA Table
+    nsys_tex = [
+        r"\begin{table}[t]",
+        r"\centering",
+        r"\caption{NVIDIA Nsight Systems (\texttt{nsys}) A100 profiling (350 slots, 3 streams, compact 6~RB): TF32/FP32 vs.\ Strongly-Typed FP16 + half-bandwidth pinned DMA.}",
+        r"\label{tab:nsys-fp16}",
+        r"\resizebox{\columnwidth}{!}{%",
+        r"\begin{tabular}{lrrr}",
+        r"\toprule",
+        r"Nsight Metric & TF32 / FP32 I/O & FP16 Strongly-Typed & Improvement \\",
+        r"\midrule",
+        r"Primary GEMM Kernel (avg) & 11.46\,$\mu$s (\texttt{tf32}) & \textbf{7.39\,$\mu$s} (\texttt{f16}) & \textbf{1.55$\times$ faster} \\",
+        r"Total GPU Compute / Slot & 287.7\,$\mu$s & \textbf{213.1\,$\mu$s} & \textbf{$-25.9\%$} \\",
+        r"H2D Pinned DMA (median) & 3.10\,$\mu$s (16\,KB) & \textbf{1.60\,$\mu$s} (8\,KB) & \textbf{1.94$\times$ faster} \\",
+        r"D2H Pinned DMA (median) & 2.66\,$\mu$s (16\,KB) & \textbf{2.24\,$\mu$s} (8\,KB) & \textbf{$-15.8\%$} \\",
+        r"Total DMA \% of GPU Time & 2.13\% & \textbf{1.88\%} & \textbf{Zero staging} \\",
+        r"\bottomrule",
+        r"\end{tabular}}",
+        r"\end{table}",
+    ]
+    (RES / "nsys_fp16_table.tex").write_text("\n".join(nsys_tex) + "\n", encoding="utf-8")
+
+    # 3. SVG Chart: 1-Stream Latency Reduction (TF32 vs FP16 Rust vs FP16 C++17) across 6/51/273 RB
+    w, h = 760, 360
+    ml, mr, mt, mb = 78, 30, 56, 58
+    pw, ph = w - ml - mr, h - mt - mb
+    y_max = max(x[1] for x in bar_items) * 1.15
+
+    def y_pos(v: float) -> float:
+        return mt + ph * (1.0 - v / y_max)
+
+    prof_titles = {
+        "compact": "6 RB Compact (2 RX)",
+        "51rb": "51 RB / 20 MHz (4 RX)",
+        "273rb": "273 RB / 100 MHz (4 RX)",
+    }
+
+    svg = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" font-family="Inter,system-ui,-apple-system,sans-serif">',
+        f'<rect width="{w}" height="{h}" rx="10" fill="#0d1117"/>',
+        f'<text x="{w/2}" y="28" text-anchor="middle" fill="#e6edf3" font-size="16" font-weight="600">NVIDIA A100 1-Stream P50 Latency: TF32/FP32 vs. Strongly-Typed FP16 DMA</text>',
+    ]
+    for i in range(6):
+        val = y_max * i / 5.0
+        y = y_pos(val)
+        svg.append(f'<line x1="{ml}" y1="{y:.1f}" x2="{w-mr}" y2="{y:.1f}" stroke="#21262d" stroke-width="1"/>')
+        svg.append(f'<text x="{ml-10}" y="{y+4:.1f}" text-anchor="end" fill="#8b949e" font-size="11">{val:,.0f}</text>')
+
+    y500 = y_pos(500.0)
+    svg.append(f'<line x1="{ml}" y1="{y500:.1f}" x2="{w-mr}" y2="{y500:.1f}" stroke="#22c55e" stroke-width="1.3" stroke-dasharray="5,4"/>')
+    svg.append(f'<text x="{w-mr-6}" y="{y500-5:.1f}" text-anchor="end" fill="#4ade80" font-size="10">5G NR mu=1 budget (500 us) — 51 RB FP16 passes!</text>')
+
+    gw = pw / len(bar_items)
+    bw = gw * 0.22
+    for idx, (prof, p32, p16, cp16) in enumerate(bar_items):
+        gx = ml + (idx + 0.5) * gw
+        bars = [
+            (p32, "#94a3b8", -1),
+            (p16, "#f97316", 0),
+            (cp16, "#38bdf8", 1),
+        ]
+        for val, col, offset in bars:
+            bx = gx + offset * (bw + 5) - bw / 2
+            by = y_pos(val)
+            svg.append(f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bw:.1f}" height="{mt+ph-by:.1f}" rx="3" fill="{col}"/>')
+            svg.append(f'<text x="{bx + bw/2:.1f}" y="{by - 6:.1f}" text-anchor="middle" fill="{col}" font-size="10" font-weight="600">{val:.0f}</text>')
+        svg.append(f'<text x="{gx:.1f}" y="{h - mb + 22}" text-anchor="middle" fill="#c9d1d9" font-size="12">{prof_titles[prof]}</text>')
+
+    svg.append(f'<line x1="{ml}" y1="{mt}" x2="{ml}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
+    svg.append(f'<line x1="{ml}" y1="{mt+ph}" x2="{w-mr}" y2="{mt+ph}" stroke="#30363d" stroke-width="1.5"/>')
+    svg.append(f'<text x="20" y="{mt + ph/2}" text-anchor="middle" fill="#8b949e" font-size="12" transform="rotate(-90 20 {mt + ph/2})">1-Stream P50 Latency (us)</text>')
+    svg.append(f'<rect x="{ml+12}" y="40" width="11" height="11" rx="2" fill="#94a3b8"/><text x="{ml+28}" y="49" fill="#e6edf3" font-size="11">BorrowPHY TF32/FP32</text>')
+    svg.append(f'<rect x="{ml+175}" y="40" width="11" height="11" rx="2" fill="#f97316"/><text x="{ml+191}" y="49" fill="#e6edf3" font-size="11">BorrowPHY FP16 (Half-BW DMA)</text>')
+    svg.append(f'<rect x="{ml+385}" y="40" width="11" height="11" rx="2" fill="#38bdf8"/><text x="{ml+401}" y="49" fill="#e6edf3" font-size="11">C++17 FP16 Baseline</text>')
+    svg.append("</svg>")
+    (RES / "fp16_vs_tf32_speedup.svg").write_text("\n".join(svg) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     rows_3way = load_csv(RES / "full_3way_gpu_sweep.csv")
     rows_ol = load_csv(RES / "open_loop_realtime_ran.csv")
@@ -372,7 +493,10 @@ def main() -> None:
     write_a100_stream_scaling(rows_3way)
     write_snr_parity_svg_and_table(rows_snr)
     write_open_loop_table(rows_ol)
-    print("Generated all v3 A100 SVG figures and LaTeX tables in docs/results/")
+    fp16_csv = RES / "fp16_gpu_sweep.csv"
+    if fp16_csv.exists():
+        write_fp16_comparison_and_nsys(rows_3way, load_csv(fp16_csv))
+    print("Generated all v3+v4 A100 SVG figures and LaTeX tables in docs/results/")
 
 
 if __name__ == "__main__":

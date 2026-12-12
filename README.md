@@ -155,15 +155,20 @@ Measured on an **NVIDIA A100 (`sm_80`) GPU** with **CUDA 12+ and TensorRT 11.5**
 </p>
 
 <p align="center">
+  <img src="docs/results/fp16_vs_tf32_speedup.svg" alt="NVIDIA A100 TF32 vs Strongly-Typed FP16 Half-Bandwidth DMA" width="760"/>
+</p>
+
+<p align="center">
   <img src="docs/results/snr_ber_parity.svg" alt="Wireless Accuracy Parity -5 dB to +15 dB" width="760"/>
 </p>
 
 **Key Highlights:**
-- **Zero Performance Tax**: BorrowPHY achieves **39.7×–185.5× speedup over Python Sionna Eager**, **3.72×–10.25× over `@tf.function` Graph**, and matches or beats C++17 (up to **+1.70% higher throughput** and **18.8%–23.0% lower tail jitter**).
-- **Open-Loop 5G NR $\mu=1$ Real-Time Compliance**: Across 3,000 paced slots at `500 µs` (`2,000 slots/s`), BorrowPHY achieves **0.00% deadline misses and 0.00% frame drops** (`P50 = 340.6 µs`, `P99 = 381.6 µs`, `P99.9 = 452.9 µs`, `Max = 485.5 µs < 500 µs`).
+- **Zero Performance Tax**: BorrowPHY achieves **39.7×–201.7× speedup over Python Sionna Eager**, **3.72×–11.14× over `@tf.function` Graph**, and matches or beats C++17 across `6 RB`, `51 RB / 20 MHz` (`137.74 Mbps` FP16), and `273 RB / 100 MHz` (`226.54 Mbps` FP16, `39.4%` lower 1-stream jitter than C++17).
+- **Strongly-Typed FP16 + Half-Bandwidth Pinned DMA**: Cuts 6 RB 1-stream latency by **21.4%** (`340.7 → 267.8 µs`), brings full **20 MHz (51 RB) under the 5G NR $\mu=1$ `500 µs` deadline** (`P50 = 447.2 µs`, `P99 = 462.6 µs`), and sustains the full `4,000 slots/s` ($\mu=2$) open-loop arrival rate with `0.00%` drops.
+- **Open-Loop 5G NR $\mu=1$ Real-Time Compliance**: Across 3,000 paced slots at `500 µs`, BorrowPHY FP16 achieves **0.00% deadline misses and 0.00% frame drops** (`P50 = 271.2 µs`, `P99 = 333.3 µs`, `P99.9 = 398.9 µs`, `Max = 454.9 µs < 500 µs`).
 - **Wireless Accuracy Parity (`-5 dB` to `+15 dB` SNR, 3.63M bits)**: **99.9940%–99.9990% hard-bit agreement** between FP32 ONNX and BorrowPHY TensorRT (`LLR MAE = 1.72e-3 – 1.80e-3`; identical `5.438988e-3` BER at `+15 dB`).
-- **NVIDIA Nsight Systems (`nsys`) DMA Verification**: `sm80_xmma` Tensor Core compute (`287.7 µs/slot`), with zero-copy pinned **H2D = `3.10 µs` median** and **D2H = `2.66 µs` median (`StdDev = 57.0 ns`)** — just **2.1%** of total GPU execution time.
-- All raw CSVs, Nsight summary (`nsys_summary.txt`), SVG charts, and LaTeX tables live in [`docs/results/`](docs/results/) and [`paper/main.tex`](paper/main.tex).
+- **NVIDIA Nsight Systems (`nsys`) FP16 DMA Verification**: `sm80_xmma_f16f16` Tensor Core kernels run **1.55× faster** (`7.39 µs` vs. `11.46 µs`), and zero-copy half-bandwidth pinned **H2D drops 1.94× (`3.10 → 1.60 µs` median)**, with **D2H = `2.24 µs` (`StdDev = 75.9 ns`)** — just **1.88%** of total GPU execution time.
+- All raw CSVs, Nsight summaries (`nsys_summary.txt`, `nsys_fp16_summary.txt`), SVG charts, and LaTeX tables live in [`docs/results/`](docs/results/) and [`paper/main.tex`](paper/main.tex).
 
 ---
 
