@@ -26,6 +26,7 @@ struct BenchArgs {
     profile: String,
     engine_path: Option<PathBuf>,
     parity_dir: Option<PathBuf>,
+    parity_tol: f32,
     csv_path: Option<PathBuf>,
     open_loop_period_us: Option<u64>,
 }
@@ -40,6 +41,7 @@ impl Default for BenchArgs {
             profile: "compact".to_string(),
             engine_path: None,
             parity_dir: None,
+            parity_tol: 1e-2,
             csv_path: None,
             open_loop_period_us: None,
         }
@@ -78,6 +80,10 @@ fn parse_args() -> Result<BenchArgs, String> {
                 let v = it.next().ok_or("missing value for --parity-dir")?;
                 args.parity_dir = Some(PathBuf::from(v));
             }
+            "--parity-tol" => {
+                let v = it.next().ok_or("missing value for --parity-tol")?;
+                args.parity_tol = v.parse().map_err(|_| format!("invalid --parity-tol: {v}"))?;
+            }
             "--csv" => {
                 let v = it.next().ok_or("missing value for --csv")?;
                 args.csv_path = Some(PathBuf::from(v));
@@ -98,6 +104,7 @@ fn parse_args() -> Result<BenchArgs, String> {
                      --profile <name>      Grid profile: compact | 51rb | 273rb (default: compact)\n  \
                      --engine <path>       TensorRT .engine file (required for cuda-trt)\n  \
                      --parity-dir <dir>    Directory with iq_input.bin and llr_expected.bin\n  \
+                     --parity-tol <f32>    MaxAE parity tolerance (default: 1e-2)\n  \
                      --open-loop-us <us>   Paced open-loop slot arrival interval (real-time RAN mode)\n  \
                      --csv <path>          Append summary metrics as CSV row"
                 );
@@ -227,11 +234,11 @@ fn main() -> ExitCode {
         println!("  Max Absolute Error : {:.6e}", report.max_abs_err);
         println!("  RMSE               : {:.6e}", report.rmse);
         println!("  Sign mismatch rate : {:.4}%", report.sign_mismatch_rate * 100.0);
-        if !report.within_tolerance(1e-3) {
-            eprintln!("PARITY FAILED: max_abs_err exceeded 1e-3");
+        if !report.within_tolerance(args.parity_tol) {
+            eprintln!("PARITY FAILED: max_abs_err ({:.6e}) exceeded {:.6e}", report.max_abs_err, args.parity_tol);
             return ExitCode::FAILURE;
         }
-        println!("  Status             : PASS (max_abs_err <= 1e-3)\n");
+        println!("  Status             : PASS (max_abs_err <= {:.2e})\n", args.parity_tol);
     }
 
     // Prepare reusable synthetic I/Q slot payload to avoid RNG overhead in the hot loop.

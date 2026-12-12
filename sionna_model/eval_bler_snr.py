@@ -115,7 +115,19 @@ def run_trt_parity_sweep(
     bits = int(out_meta.shape[-1])
 
     # Load serialized TensorRT engine via TensorRT Python runtime + cudart ctypes
-    cudart = ctypes.CDLL("libcudart.so")
+    cudart = None
+    for lib_name in [
+        "/usr/local/cuda/lib64/libcudart.so",
+        "libcudart.so",
+        "libcudart.so.12",
+        "libcudart.so.13",
+    ]:
+        try:
+            cudart = ctypes.CDLL(lib_name)
+            break
+        except OSError:
+            continue
+    assert cudart is not None, "Could not load libcudart.so"
     logger = trt.Logger(trt.Logger.WARNING)
     runtime = trt.Runtime(logger)
     with open(engine_path, "rb") as f:
