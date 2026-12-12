@@ -2,21 +2,20 @@
 """
 BorrowPHY — Upgrade B: Real 3GPP TR 38.901 CDL-C + 5G NR LDPC Coded BLER Evaluation.
 
-Trains a 2D ResNet 5G NR PUSCH Neural Receiver directly on 3GPP CDL-C high-mobility fading
-channels using NVIDIA Sionna, exports both FP32 and strongly-typed FP16 ONNX graphs,
-compiles the TensorRT 11.5 FP16 engine, and evaluates coded BLER & uncoded BER across
-Eb/N0 = -2 dB .. +14 dB for three receivers:
+Supports NVIDIA Sionna's PyTorch backend (Sionna 1.x/2.x on `cuda:0`) natively.
+Trains a 4-block 2D ResNet 5G NR PUSCH Neural Receiver directly on 3GPP CDL-C high-mobility
+fading channels (3.5 GHz, 300 ns delay spread, 10 m/s UE speed, 14x72 6-RB grid, 16-QAM,
+5G NR LDPC R=0.5), exports strongly-typed FP16 ONNX, compiles the TensorRT 11.5 FP16 engine,
+and compares coded BLER across Eb/N0 = -2..+14 dB for three receivers:
   1. Classical 5G NR Baseline: LS Channel Estimation + LMMSE Equalization + APP Demapper + LDPC5GDecoder
   2. Sionna FP32 Neural Receiver + LDPC5GDecoder
-  3. BorrowPHY TensorRT FP16 Strongly-Typed Engine + LDPC5GDecoder
-
-Also exports the trained CDL-C FP16 engine + parity vectors (`iq_input.bin`, `llr_expected.bin`)
-for direct execution in BorrowPHY Rust (`--dtype f16 --profile compact`).
+  3. BorrowPHY TensorRT 11.5 FP16 Strongly-Typed Engine + LDPC5GDecoder
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import ctypes
 import os
@@ -24,44 +23,22 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from export_neural_rx import build_keras_resnet, export_model_to_onnx
-
 
 def import_sionna_blocks():
-    """Auto-detect Sionna 1.x (`sionna.phy`) vs Sionna 0.x (`sionna`) APIs cleanly."""
-    try:
-        from sionna.phy.channel import OFDMChannel, subcarrier_frequencies
-        from sionna.phy.channel.tr38901 import CDL, PanelArray
-        from sionna.phy.fec.ldpc import LDPC5GDecoder, LDPC5GEncoder
-        from sionna.phy.mapping import BinarySource, Demapper, Mapper
-        from sionna.phy.mimo import StreamManagement
-        from sionna.phy.ofdm import (
-            LMMSEEqualizer,
-            LSChannelEstimator,
-            ResourceGrid,
-            ResourceGridDemapper,
-            ResourceGridMapper,
-        )
-        from sionna.phy.utils import ebnodb2no
-        api = "sionna.phy (1.x)"
-    except ImportError:
-        from sionna.channel import OFDMChannel, subcarrier_frequencies
-        from sionna.channel.tr38901 import CDL, PanelArray
-        from sionna.fec.ldpc import LDPC5GDecoder, LDPC5GEncoder
-        from sionna.mapping import Demapper, Mapper
-        from sionna.mimo import StreamManagement
-        from sionna.ofdm import (
-            LMMSEEqualizer,
-            LSChannelEstimator,
-            ResourceGrid,
-            ResourceGridDemapper,
-            ResourceGridMapper,
-        )
-        from sionna.utils import BinarySource, ebnodb2no
-        api = "sionna (0.x)"
+    from sionna.phy.channel import OFDMChannel
+    from sionna.phy.channel.tr38901 import CDL, PanelArray
+    from sionna.phy.fec.ldpc import LDPC5GDecoder, LDPC5GEncoder
+    from sionna.phy.mapping import BinarySource, Demapper, Mapper
+    from sionna.phy.mimo import StreamManagement
+    from sionna.phy.ofdm import (
+        LMMSEEqualizer,
+        LSChannelEstimator,
+        ResourceGrid,
+        ResourceGridMapper,
+    )
+    from sionna.phy.utils import ebnodb2no
 
     return {
-        "api": api,
         "OFDMChannel": OFDMChannel,
         "PanelArray": PanelArray,
         "CDL": CDL,
@@ -72,12 +49,10 @@ def import_sionna_blocks():
         "Demapper": Demapper,
         "ResourceGrid": ResourceGrid,
         "ResourceGridMapper": ResourceGridMapper,
-        "ResourceGridDemapper": ResourceGridDemapper,
         "LSChannelEstimator": LSChannelEstimator,
         "LMMSEEqualizer": LMMSEEqualizer,
         "StreamManagement": StreamManagement,
         "ebnodb2no": ebnodb2no,
-        "subcarrier_frequencies": subcarrier_frequencies,
     }
 
 
@@ -95,11 +70,21 @@ def load_cudart():
     raise RuntimeError("Could not load libcudart.so")
 
 
+def to_numpy(x):
+    if hasattr(x, "detach"):
+        return x.detach().cpu().numpy()
+    if hasattr(x, "numpy"):
+        return x.numpy()
+    import numpy as np
+
+    return np.asarray(x)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="BorrowPHY 3GPP CDL-C + 5G NR LDPC BLER Evaluation")
-    parser.add_argument("--train-steps", type=int, default=400, help="CDL-C training steps on GPU")
-    parser.add_argument("--eval-blocks", type=int, default=160, help="Transport blocks per SNR point")
-    parser.add_argument("--batch-size", type=int, default=32, help="Training batch size")
+    parser.add_argument("--train-steps", type=int, default=600, help="CDL-C training steps on GPU")
+    parser.add_argument("--eval-blocks", type=int, default=200, help="Transport blocks per SNR point")
+    parser.add_argument("--batch-size", type=int, default=64, help="Training batch size")
     parser.add_argument("--speed", type=float, default=10.0, help="UE mobility speed (m/s) for CDL-C")
     parser.add_argument("--out-dir", type=Path, default=Path("sionna_model/artifacts_cdlc"))
     parser.add_argument("--out-csv", type=Path, default=Path("sionna_model/artifacts_cdlc/cdlc_ldpc_bler.csv"))
@@ -107,18 +92,18 @@ def main() -> None:
     args = parser.parse_args()
 
     import numpy as np
-    import tensorflow as tf
-    import tf2onnx
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
 
-    tf.random.set_seed(args.seed)
+    torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     args.out_csv.parent.mkdir(parents=True, exist_ok=True)
 
     S = import_sionna_blocks()
-    print(f"[BorrowPHY/CDL-C] Loaded NVIDIA Sionna via {S['api']}")
+    print("[BorrowPHY/CDL-C] Loaded NVIDIA Sionna (PyTorch CUDA backend)")
 
-    # 5G NR PUSCH 6 RB compact slot (14 OFDM symbols x 72 subcarriers, 2 RX antennas, 16-QAM, R=0.5 LDPC)
     num_rx_ant = 2
     num_ofdm_symbols = 14
     num_subcarriers = 72
@@ -142,18 +127,13 @@ def main() -> None:
 
     n_coded = int(rg.num_data_symbols * num_bits_per_symbol)
     k_info = int(n_coded * coderate)
-    print(f"[BorrowPHY/CDL-C] Grid: 14x72 (6 RB), data_syms={int(rg.num_data_symbols)}, LDPC(k={k_info}, n={n_coded}, R={coderate})")
+    device = rg.pilot_pattern.mask.device if hasattr(rg.pilot_pattern.mask, "device") else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"[BorrowPHY/CDL-C] Device={device} | Grid: 14x72 (6 RB), data_syms={int(rg.num_data_symbols)}, LDPC(k={k_info}, n={n_coded}, R={coderate})")
 
-    is_v1 = S["api"].startswith("sionna.phy")
-
-    def s_call(fn, *cargs):
-        return fn(*cargs) if is_v1 else fn(list(cargs))
-
-    # Build data-RE boolean mask [14, 72] so neural receiver LLRs map directly to coded bits
-    pilot_mask = np.asarray(rg.pilot_pattern.mask)[0, 0]  # [14, 72], 1=pilot, 0=data
-    data_mask = (pilot_mask == 0)  # [14, 72]
-    data_indices = np.flatnonzero(data_mask.reshape(-1))
-    assert len(data_indices) == int(rg.num_data_symbols)
+    pilot_mask = to_numpy(rg.pilot_pattern.mask)[0, 0]  # [14, 72]
+    data_indices_np = np.flatnonzero((pilot_mask == 0).reshape(-1))
+    data_indices = torch.tensor(data_indices_np, dtype=torch.long, device=device)
+    assert len(data_indices_np) == int(rg.num_data_symbols)
 
     ut_array = S["PanelArray"](
         num_rows_per_panel=1, num_cols_per_panel=1, polarization="single",
@@ -179,85 +159,101 @@ def main() -> None:
     lmmse_eq = S["LMMSEEqualizer"](rg, sm)
     demapper = S["Demapper"]("app", "qam", num_bits_per_symbol)
 
-    def complex_grid_to_nchw(y_complex: tf.Tensor) -> tf.Tensor:
-        # y_complex: [B, 1, N_rx, 14, 72] -> [B, 2*N_rx, 14, 72] real/imag stacked
-        y_sq = tf.squeeze(y_complex, axis=1)  # [B, N_rx, 14, 72]
-        return tf.concat([tf.math.real(y_sq), tf.math.imag(y_sq)], axis=1)
+    class ResBlock2D(nn.Module):
+        def __init__(self, ch: int, dilation_w: int = 2):
+            super().__init__()
+            self.bn1 = nn.BatchNorm2d(ch)
+            self.conv1 = nn.Conv2d(ch, ch, kernel_size=3, padding=1)
+            self.bn2 = nn.BatchNorm2d(ch)
+            self.conv2 = nn.Conv2d(ch, ch, kernel_size=3, padding=(1, dilation_w), dilation=(1, dilation_w))
 
-    def extract_data_llrs(full_llrs: tf.Tensor) -> tf.Tensor:
-        # full_llrs: [B, 14, 72, 4] -> [B, n_coded]
-        b_sz = tf.shape(full_llrs)[0]
-        flat_re = tf.reshape(full_llrs, [b_sz, num_ofdm_symbols * num_subcarriers, num_bits_per_symbol])
-        data_re = tf.gather(flat_re, data_indices, axis=1)
-        return tf.reshape(data_re, [b_sz, n_coded])
+        def forward(self, x):
+            h = self.conv1(F.relu(self.bn1(x)))
+            h = self.conv2(F.relu(self.bn2(h)))
+            return x + h
 
-    # Build ResNet-2D Neural Receiver (exact same architecture & I/O contract as BorrowPHY compact profile)
-    model_f32 = build_keras_resnet(
-        in_ch=2 * num_rx_ant,
-        n_sym=num_ofdm_symbols,
-        n_sc=num_subcarriers,
-        bits=num_bits_per_symbol,
-        batch_size=None,
-        num_res_blocks=4,
-        channels=64,
-        fp16_io=False,
-    )
-    optimizer = tf.keras.optimizers.Adam(learning_rate=1.5e-3)
-    bce = tf.keras.losses.BinaryCrossentropy(from_logits=True)
+    class NeuralRxResNet2D(nn.Module):
+        """Matches BorrowPHY I/O schema: [B, 2*N_rx, 14, 72] -> [B, 14, 72, 4]."""
 
-    @tf.function
-    def train_step(ebno_db_batch):
-        b_sz = tf.shape(ebno_db_batch)[0]
-        no = S["ebnodb2no"](ebno_db_batch, num_bits_per_symbol, coderate, rg)
-        info_bits = binary_source([b_sz, 1, 1, k_info])
-        codewords = encoder(info_bits)  # [B, 1, 1, n_coded]
-        x_syms = mapper(codewords)
-        x_rg = rg_mapper(x_syms)
-        y_rg = s_call(channel, x_rg, no)
-        iq_nchw = complex_grid_to_nchw(y_rg)
-        target_bits = tf.reshape(codewords, [b_sz, n_coded])
+        def __init__(self, in_ch: int = 4, ch: int = 64, bits: int = 4, num_blocks: int = 4):
+            super().__init__()
+            self.stem = nn.Sequential(
+                nn.Conv2d(in_ch, ch, kernel_size=3, padding=1),
+                nn.BatchNorm2d(ch),
+                nn.ReLU(inplace=True),
+            )
+            self.blocks = nn.Sequential(*[ResBlock2D(ch, dilation_w=2) for _ in range(num_blocks)])
+            self.head = nn.Conv2d(ch, bits, kernel_size=1)
 
-        with tf.GradientTape() as tape:
-            pred_full = model_f32(iq_nchw, training=True)
-            pred_coded = extract_data_llrs(pred_full)
-            loss = bce(target_bits, pred_coded)
-        grads = tape.gradient(loss, model_f32.trainable_variables)
-        optimizer.apply_gradients(zip(grads, model_f32.trainable_variables))
-        return loss
+        def forward(self, iq_grid):
+            x = self.stem(iq_grid)
+            x = self.blocks(x)
+            x = self.head(x)  # [B, bits, 14, 72]
+            return x.permute(0, 2, 3, 1).contiguous()  # [B, 14, 72, bits]
 
-    print(f"[BorrowPHY/CDL-C] Training ResNet-2D Neural Receiver on 3GPP CDL-C ({args.train_steps} steps, speed={args.speed} m/s)...")
+    def complex_grid_to_nchw(y_complex: torch.Tensor) -> torch.Tensor:
+        y_sq = y_complex.squeeze(1)  # [B, N_rx, 14, 72]
+        return torch.cat([y_sq.real, y_sq.imag], dim=1).float()
+
+    def extract_data_llrs(full_llrs: torch.Tensor) -> torch.Tensor:
+        bsz = full_llrs.shape[0]
+        flat_re = full_llrs.reshape(bsz, num_ofdm_symbols * num_subcarriers, num_bits_per_symbol)
+        data_re = flat_re.index_select(dim=1, index=data_indices)
+        return data_re.reshape(bsz, n_coded)
+
+    model = NeuralRxResNet2D(in_ch=2 * num_rx_ant, ch=64, bits=num_bits_per_symbol, num_blocks=4).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.train_steps, eta_min=3e-4)
+
+    print(f"[BorrowPHY/CDL-C] Training PyTorch ResNet-2D Neural Receiver on 3GPP CDL-C ({args.train_steps} steps, speed={args.speed} m/s)...")
+    model.train()
     for step in range(args.train_steps):
-        ebno_batch = tf.random.uniform([args.batch_size], minval=-2.0, maxval=14.0, dtype=tf.float32)
-        loss = train_step(ebno_batch)
+        ebno_batch = torch.empty(args.batch_size, device=device).uniform_(-2.0, 14.0)
+        no = S["ebnodb2no"](ebno_batch, num_bits_per_symbol, coderate, rg)
+        with torch.no_grad():
+            info_bits = binary_source([args.batch_size, 1, 1, k_info])
+            codewords = encoder(info_bits)
+            y_rg = channel(rg_mapper(mapper(codewords)), no)
+            iq_nchw = complex_grid_to_nchw(y_rg)
+            target_bits = codewords.reshape(args.batch_size, n_coded).float()
+
+        optimizer.zero_grad(set_to_none=True)
+        pred_full = model(iq_nchw)
+        pred_coded = extract_data_llrs(pred_full)
+        loss = F.binary_cross_entropy_with_logits(pred_coded, target_bits)
+        loss.backward()
+        optimizer.step()
+        scheduler.step()
+
         if (step + 1) % max(1, args.train_steps // 8) == 0:
-            print(f"  step {step + 1:4d}/{args.train_steps} | CDL-C BCE loss = {float(loss):.4f}")
+            print(f"  step {step + 1:4d}/{args.train_steps} | CDL-C BCE loss = {loss.item():.4f}")
 
-    # Export fixed-batch (B=1) FP32 & strongly-typed FP16 ONNX models
-    model_f32_b1 = build_keras_resnet(2 * num_rx_ant, 14, 72, 4, batch_size=1, num_res_blocks=4, channels=64, fp16_io=False)
-    model_f32_b1.set_weights(model_f32.get_weights())
-    onnx_f32 = args.out_dir / "cdlc_rx_fp32.onnx"
-    export_model_to_onnx(
-        model_f32_b1, onnx_f32,
-        (tf.TensorSpec((1, 2 * num_rx_ant, 14, 72), tf.float32, name="iq_grid"),),
-        tf, tf2onnx,
-    )
+    model.eval()
 
-    model_f16_b1 = build_keras_resnet(2 * num_rx_ant, 14, 72, 4, batch_size=1, num_res_blocks=4, channels=64, fp16_io=True)
-    model_f16_b1.set_weights(model_f32.get_weights())
+    # Export strongly-typed FP16 ONNX (BatchNorm folds cleanly into Conv2D in TensorRT!)
+    model_f16 = copy.deepcopy(model).half().to(device).eval()
     onnx_f16 = args.out_dir / "cdlc_rx_fp16.onnx"
-    export_model_to_onnx(
-        model_f16_b1, onnx_f16,
-        (tf.TensorSpec((1, 2 * num_rx_ant, 14, 72), tf.float16, name="iq_grid"),),
-        tf, tf2onnx,
+    dummy_f16 = torch.randn(1, 2 * num_rx_ant, 14, 72, device=device, dtype=torch.float16)
+    torch.onnx.export(
+        model_f16,
+        dummy_f16,
+        str(onnx_f16),
+        input_names=["iq_grid"],
+        output_names=["llrs"],
+        opset_version=17,
+        do_constant_folding=True,
+        dynamo=False,
     )
+    print(f"[BorrowPHY/CDL-C] Exported strongly-typed FP16 ONNX: {onnx_f16}")
 
-    # Save Rust parity vectors for direct borrow-phy-bench --dtype f16 verification
-    no_sample = S["ebnodb2no"](tf.constant([8.0], dtype=tf.float32), num_bits_per_symbol, coderate, rg)
-    y_sample = s_call(channel, rg_mapper(mapper(encoder(binary_source([1, 1, 1, k_info])))), no_sample)
-    iq_sample = complex_grid_to_nchw(y_sample).numpy().astype(np.float32)
-    llr_sample = model_f32_b1(iq_sample, training=False).numpy().astype(np.float32)
-    iq_sample.tofile(args.out_dir / "iq_input.bin")
-    llr_sample.tofile(args.out_dir / "llr_expected.bin")
+    # Dump Rust FP32 ground-truth parity vectors from real 3GPP CDL-C slot
+    with torch.no_grad():
+        no_s = S["ebnodb2no"](torch.tensor([8.0], device=device), num_bits_per_symbol, coderate, rg)
+        y_s = channel(rg_mapper(mapper(encoder(binary_source([1, 1, 1, k_info])))), no_s)
+        iq_s = complex_grid_to_nchw(y_s)
+        llr_s = model(iq_s)
+    to_numpy(iq_s).astype(np.float32).tofile(args.out_dir / "iq_input.bin")
+    to_numpy(llr_s).astype(np.float32).tofile(args.out_dir / "llr_expected.bin")
 
     # Compile TensorRT 11.5 strongly-typed FP16 engine
     trtexec = shutil.which("trtexec") or shutil.which("/usr/src/tensorrt/bin/trtexec")
@@ -268,14 +264,13 @@ def main() -> None:
         capture_output=True, text=True,
     )
     if res.returncode != 0:
-        print("trtexec --stronglyTyped failed, retrying without --stronglyTyped...")
-        print(res.stderr[-1000:])
+        print("Retrying without --stronglyTyped...")
         res = subprocess.run(
             [trtexec, f"--onnx={onnx_f16}", f"--saveEngine={engine_f16}"],
             capture_output=True, text=True,
         )
         assert res.returncode == 0, f"trtexec failed:\n{res.stdout[-1200:]}\n{res.stderr[-1200:]}"
-    print(f"[BorrowPHY/CDL-C] Built FP16 TensorRT engine: {engine_f16} ({os.path.getsize(engine_f16)/1e6:.2f} MB)")
+    print(f"[BorrowPHY/CDL-C] Built TensorRT FP16 engine: {engine_f16} ({os.path.getsize(engine_f16)/1e6:.2f} MB)")
 
     # Prepare TensorRT FP16 execution context for SNR sweep
     import tensorrt as trt
@@ -288,8 +283,8 @@ def main() -> None:
     assert trt_engine is not None
     trt_ctx = trt_engine.create_execution_context()
 
-    iq_nbytes = 1 * (2 * num_rx_ant) * 14 * 72 * 2  # FP16 = 2 bytes
-    llr_nbytes = 1 * 14 * 72 * 4 * 2  # FP16 = 2 bytes
+    iq_nbytes = 1 * (2 * num_rx_ant) * 14 * 72 * 2
+    llr_nbytes = 1 * 14 * 72 * 4 * 2
     d_iq = ctypes.c_void_p()
     d_llr = ctypes.c_void_p()
     assert cudart.cudaMalloc(ctypes.byref(d_iq), ctypes.c_size_t(iq_nbytes)) == 0
@@ -312,7 +307,6 @@ def main() -> None:
             outs[i] = out_f16[0].astype(np.float32)
         return outs
 
-    # Evaluate Classical LMMSE vs. Sionna FP32 Neural Rx vs. BorrowPHY TRT FP16 across Eb/N0
     snr_list = [-2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0]
     print("\n=== 3GPP CDL-C + 5G NR LDPC (R=0.5) Coded BLER Comparison ===")
     print(f"{'Eb/N0':>6} | {'BLER LMMSE':>10} | {'BLER FP32':>10} | {'BLER TRT16':>10} | {'LLR MAE':>9} | {'BitAgree':>9}")
@@ -328,54 +322,56 @@ def main() -> None:
             "llr_mae", "bit_agreement_pct",
         ])
 
-        for ebno_db in snr_list:
-            no = S["ebnodb2no"](tf.fill([args.eval_blocks], float(ebno_db)), num_bits_per_symbol, coderate, rg)
-            info_bits = binary_source([args.eval_blocks, 1, 1, k_info])
-            codewords = encoder(info_bits)
-            y_rg = s_call(channel, rg_mapper(mapper(codewords)), no)
+        with torch.no_grad():
+            for ebno_db in snr_list:
+                no = S["ebnodb2no"](torch.full((args.eval_blocks,), float(ebno_db), device=device), num_bits_per_symbol, coderate, rg)
+                info_bits = binary_source([args.eval_blocks, 1, 1, k_info])
+                codewords = encoder(info_bits)
+                y_rg = channel(rg_mapper(mapper(codewords)), no)
 
-            # 1. Classical 5G NR LS + LMMSE + APP Demapper + LDPC5GDecoder
-            h_hat, err_var = s_call(ls_est, y_rg, no)
-            x_hat, no_eff = s_call(lmmse_eq, y_rg, h_hat, err_var, no)
-            llr_lmmse = s_call(demapper, x_hat, no_eff)
-            b_hat_lmmse = decoder(llr_lmmse)
+                # 1. Classical 5G NR LS + LMMSE + APP Demapper + LDPC5GDecoder
+                h_hat, err_var = ls_est(y_rg, no)
+                x_hat, no_eff = lmmse_eq(y_rg, h_hat, err_var, no)
+                llr_lmmse = demapper(x_hat, no_eff)
+                b_hat_lmmse = decoder(llr_lmmse)
 
-            # 2. Sionna FP32 Neural Receiver + LDPC5GDecoder
-            iq_nchw = complex_grid_to_nchw(y_rg)
-            llr_fp32_full = model_f32(iq_nchw, training=False)
-            llr_fp32_coded = tf.reshape(extract_data_llrs(llr_fp32_full), [args.eval_blocks, 1, 1, n_coded])
-            b_hat_fp32 = decoder(llr_fp32_coded)
+                # 2. Sionna FP32 Neural Receiver + LDPC5GDecoder
+                iq_nchw = complex_grid_to_nchw(y_rg)
+                llr_fp32_full = model(iq_nchw)
+                llr_fp32_coded = extract_data_llrs(llr_fp32_full).reshape(args.eval_blocks, 1, 1, n_coded)
+                b_hat_fp32 = decoder(llr_fp32_coded)
 
-            # 3. BorrowPHY TensorRT FP16 Strongly-Typed Engine + LDPC5GDecoder
-            llr_trt_full_np = run_trt_f16_batch(iq_nchw.numpy().astype(np.float32))
-            llr_trt_coded = tf.reshape(extract_data_llrs(tf.constant(llr_trt_full_np)), [args.eval_blocks, 1, 1, n_coded])
-            b_hat_trt = decoder(llr_trt_coded)
+                # 3. BorrowPHY TensorRT FP16 Strongly-Typed Engine + LDPC5GDecoder
+                llr_trt_full_np = run_trt_f16_batch(to_numpy(iq_nchw).astype(np.float32))
+                llr_trt_full = torch.from_numpy(llr_trt_full_np).to(device)
+                llr_trt_coded = extract_data_llrs(llr_trt_full).reshape(args.eval_blocks, 1, 1, n_coded)
+                b_hat_trt = decoder(llr_trt_coded)
 
-            ref_info = info_bits.numpy()
+                ref_info = to_numpy(info_bits)
 
-            def metrics(b_hat_t):
-                b_hat = b_hat_t.numpy()
-                bit_err = (b_hat != ref_info)
-                ber = float(bit_err.mean())
-                bler = float(bit_err.any(axis=-1).mean())
-                return ber, bler
+                def metrics(b_hat_t):
+                    b_hat = to_numpy(b_hat_t)
+                    bit_err = (b_hat != ref_info)
+                    ber = float(bit_err.mean())
+                    bler = float(bit_err.any(axis=-1).mean())
+                    return ber, bler
 
-            ber_lm, bler_lm = metrics(b_hat_lmmse)
-            ber_fp, bler_fp = metrics(b_hat_fp32)
-            ber_tr, bler_tr = metrics(b_hat_trt)
+                ber_lm, bler_lm = metrics(b_hat_lmmse)
+                ber_fp, bler_fp = metrics(b_hat_fp32)
+                ber_tr, bler_tr = metrics(b_hat_trt)
 
-            fp_np = llr_fp32_full.numpy()
-            mae = float(np.abs(fp_np - llr_trt_full_np).mean())
-            agree = float(((fp_np >= 0.0) == (llr_trt_full_np >= 0.0)).mean() * 100.0)
+                fp_np = to_numpy(llr_fp32_full)
+                mae = float(np.abs(fp_np - llr_trt_full_np).mean())
+                agree = float(((fp_np >= 0.0) == (llr_trt_full_np >= 0.0)).mean() * 100.0)
 
-            w.writerow([
-                ebno_db, args.eval_blocks,
-                f"{ber_lm:.6e}", f"{bler_lm:.6f}",
-                f"{ber_fp:.6e}", f"{bler_fp:.6f}",
-                f"{ber_tr:.6e}", f"{bler_tr:.6f}",
-                f"{mae:.6e}", f"{agree:.4f}",
-            ])
-            print(f"{ebno_db:>6.1f} | {bler_lm:>10.4f} | {bler_fp:>10.4f} | {bler_tr:>10.4f} | {mae:>9.3e} | {agree:>8.4f}%")
+                w.writerow([
+                    ebno_db, args.eval_blocks,
+                    f"{ber_lm:.6e}", f"{bler_lm:.6f}",
+                    f"{ber_fp:.6e}", f"{bler_fp:.6f}",
+                    f"{ber_tr:.6e}", f"{bler_tr:.6f}",
+                    f"{mae:.6e}", f"{agree:.4f}",
+                ])
+                print(f"{ebno_db:>6.1f} | {bler_lm:>10.4f} | {bler_fp:>10.4f} | {bler_tr:>10.4f} | {mae:>9.3e} | {agree:>8.4f}%")
 
     cudart.cudaFree(d_iq)
     cudart.cudaFree(d_llr)
