@@ -303,6 +303,7 @@ mod backend {
                 num_sym: self.iq_dims[2] as usize,
                 num_sc: self.iq_dims[3] as usize,
                 bits_per_sym: self.llr_dims[3] as usize,
+                dtype: self.dtype,
             })
         }
     }
@@ -313,14 +314,14 @@ mod backend {
         num_sym: usize,
         num_sc: usize,
         bits_per_sym: usize,
+        dtype: TensorDtype,
     }
 
     impl RawTrtContext {
         /// Deterministic analytical neural-receiver stand-in operating directly on the
         /// mock device I/Q and LLR slices (zero intermediate copies).
         ///
-        /// Matches `sionna_model/export_neural_rx.py --synthetic-vectors` for automated
-        /// end-to-end numerical parity verification on CPU-only machines.
+        /// Supports both `TensorDtype::F32` and `TensorDtype::F16`.
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn enqueue_v3(
             &mut self,
@@ -338,6 +339,56 @@ mod backend {
                     context: "null mock device pointer",
                 });
             }
+
+            let n_rx = self.num_rx_ant;
+            let n_sym = self.num_sym;
+            let n_sc = self.num_sc;
+            let bits = self.bits_per_sym;
+            let plane = n_sym * n_sc;
+            let batch_iq_stride = (2 * n_rx) * plane;
+            let inv_n_rx = 1.0_f32 / (n_rx as f32);
+
+            if self.dtype == TensorDtype::F16 {
+                use zeph_iq::F16;
+                // SAFETY: Exclusive lease on `InFlightSlot` guarantees valid disjoint F16 slices.
+                let iq: &[F16] =
+                    unsafe { core::slice::from_raw_parts(iq_dev_addr as *const F16, iq_len) };
+                // SAFETY: Same exclusive lease invariant; `dev_llr` is disjoint from `dev_iq`.
+                let llr: &mut [F16] =
+                    unsafe { core::slice::from_raw_parts_mut(llr_dev_addr as *mut F16, llr_len) };
+                for b in 0..self.batch {
+                    let iq_batch = &iq[b * batch_iq_stride..(b + 1) * batch_iq_stride];
+                    let llr_batch = &mut llr[b * plane * bits..(b + 1) * plane * bits];
+                    for (grid_off, out) in llr_batch.chunks_exact_mut(bits).enumerate() {
+                        let mut re_acc = 0.0_f32;
+                        let mut im_acc = 0.0_f32;
+                        for ant in 0..n_rx {
+                            re_acc += iq_batch[ant * plane + grid_off].to_f32();
+                            im_acc += iq_batch[(n_rx + ant) * plane + grid_off].to_f32();
+                        }
+                        let re = re_acc * inv_n_rx;
+                        let im = im_acc * inv_n_rx;
+                        if bits >= 1 {
+                            out[0] = F16::from_f32(2.0 * re);
+                        }
+                        if bits >= 2 {
+                            out[1] = F16::from_f32(2.0 * im);
+                        }
+                        if bits >= 3 {
+                            out[2] = F16::from_f32(2.0 * (0.632_455_5 - re.abs()));
+                        }
+                        if bits >= 4 {
+                            out[3] = F16::from_f32(2.0 * (0.632_455_5 - im.abs()));
+                        }
+                        for (k, slot) in out.iter_mut().enumerate().skip(4) {
+                            let phase = if k % 2 == 0 { re } else { im };
+                            *slot = F16::from_f32((0.5 - phase.abs()).tanh());
+                        }
+                    }
+                }
+                return Ok(());
+            }
+
             // SAFETY: In `mock-gpu` mode, `iq_dev_addr` and `llr_dev_addr` come from
             // `zeph_iq::InFlightSlot::device_bindings()`, which guarantees disjoint, valid
             // heap-backed `f32` slices of lengths `iq_len` and `llr_len` exclusively leased
@@ -347,14 +398,6 @@ mod backend {
             // SAFETY: Same exclusive lease invariant as above; `dev_llr` is disjoint from `dev_iq`.
             let llr: &mut [f32] =
                 unsafe { core::slice::from_raw_parts_mut(llr_dev_addr as *mut f32, llr_len) };
-
-            let n_rx = self.num_rx_ant;
-            let n_sym = self.num_sym;
-            let n_sc = self.num_sc;
-            let bits = self.bits_per_sym;
-            let plane = n_sym * n_sc;
-            let batch_iq_stride = (2 * n_rx) * plane;
-            let inv_n_rx = 1.0_f32 / (n_rx as f32);
 
             // Equal-gain combining across RX antennas followed by analytical Gray-coded
             // soft demapping (matches QPSK/16-QAM/64-QAM LLR structure).

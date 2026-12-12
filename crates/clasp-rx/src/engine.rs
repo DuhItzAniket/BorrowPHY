@@ -200,6 +200,14 @@ impl<'engine> ExecutionContext<'engine> {
                 actual: slot.shape(),
             });
         }
+        let actual_dtype = TensorDtype::from(slot.dtype());
+        if actual_dtype != self.engine.schema().dtype {
+            return Err(ClaspError::Schema(SchemaError::DtypeMismatch {
+                tensor: self.engine.schema().iq_tensor_name.clone(),
+                expected: self.engine.schema().dtype,
+                actual: actual_dtype,
+            }));
+        }
         let bindings = slot.device_bindings();
         self.raw.enqueue_v3(
             &self.engine.iq_name_c,

@@ -170,107 +170,72 @@ def run_synthetic_mode(cfg: dict, out_dir: Path, seed: int) -> None:
     print(f"  metadata.json    : {meta_path}")
 
 
-def run_sionna_mode(
-    cfg: dict,
-    out_dir: Path,
-    train_steps: int,
+def build_keras_resnet(
+    in_ch: int,
+    n_sym: int,
+    n_sc: int,
+    bits: int,
+    batch_size: int | None,
     num_res_blocks: int,
     channels: int,
-    dynamic_batch: bool,
-    seed: int,
-) -> None:
-    """Full NVIDIA Sionna + TensorFlow/Keras ResNet-2D neural receiver export to ONNX."""
-    import numpy as np
+    fp16_io: bool = False,
+):
     import tensorflow as tf
-    import tf2onnx
 
-    # Optional Sionna import for 3GPP channel/constellation data generation.
-    try:
-        import sionna  # noqa: F401
-        has_sionna = True
-    except ImportError:
-        has_sionna = False
+    io_dtype = tf.float16 if fp16_io else tf.float32
+    conv_dtype = "mixed_float16" if fp16_io else "float32"
 
-    tf.random.set_seed(seed)
-    np.random.seed(seed)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    b = cfg["batch_size"]
-    n_rx = cfg["num_rx_ant"]
-    n_sym = cfg["num_ofdm_symbols"]
-    n_sc = cfg["num_subcarriers"]
-    bits = cfg["bits_per_symbol"]
-    in_ch = 2 * n_rx
-
-    # Build ResNet-2D Neural Receiver over NCHW [B, 2*N_rx, N_sym, N_sc]
-    # Internally transposes to NHWC for standard Keras Conv2D, outputs [B, N_sym, N_sc, bits].
     iq_input = tf.keras.Input(
         shape=(in_ch, n_sym, n_sc),
-        batch_size=None if dynamic_batch else b,
-        dtype=tf.float32,
+        batch_size=batch_size,
+        dtype=io_dtype,
         name="iq_grid",
     )
-    x = tf.keras.layers.Permute((2, 3, 1), name="nchw_to_nhwc")(iq_input)
-    x = tf.keras.layers.Conv2D(channels, kernel_size=3, padding="same", name="stem_conv")(x)
-    x = tf.keras.layers.LayerNormalization(name="stem_ln")(x)
-    x = tf.keras.layers.ReLU(name="stem_relu")(x)
+    x = tf.keras.layers.Permute((2, 3, 1), dtype=conv_dtype, name="nchw_to_nhwc")(iq_input)
+    x = tf.keras.layers.Conv2D(
+        channels, kernel_size=3, padding="same", dtype=conv_dtype, name="stem_conv"
+    )(x)
+    x = tf.keras.layers.LayerNormalization(dtype=conv_dtype, name="stem_ln")(x)
+    x = tf.keras.layers.ReLU(dtype=conv_dtype, name="stem_relu")(x)
 
     for idx in range(num_res_blocks):
         residual = x
-        x = tf.keras.layers.LayerNormalization(name=f"res{idx}_ln1")(x)
-        x = tf.keras.layers.ReLU(name=f"res{idx}_relu1")(x)
+        x = tf.keras.layers.LayerNormalization(dtype=conv_dtype, name=f"res{idx}_ln1")(x)
+        x = tf.keras.layers.ReLU(dtype=conv_dtype, name=f"res{idx}_relu1")(x)
         x = tf.keras.layers.Conv2D(
-            channels, kernel_size=3, padding="same", dilation_rate=(1, 1), name=f"res{idx}_conv1"
+            channels,
+            kernel_size=3,
+            padding="same",
+            dilation_rate=(1, 1),
+            dtype=conv_dtype,
+            name=f"res{idx}_conv1",
         )(x)
-        x = tf.keras.layers.LayerNormalization(name=f"res{idx}_ln2")(x)
-        x = tf.keras.layers.ReLU(name=f"res{idx}_relu2")(x)
+        x = tf.keras.layers.LayerNormalization(dtype=conv_dtype, name=f"res{idx}_ln2")(x)
+        x = tf.keras.layers.ReLU(dtype=conv_dtype, name=f"res{idx}_relu2")(x)
         x = tf.keras.layers.Conv2D(
-            channels, kernel_size=3, padding="same", dilation_rate=(1, 2), name=f"res{idx}_conv2"
+            channels,
+            kernel_size=3,
+            padding="same",
+            dilation_rate=(1, 2),
+            dtype=conv_dtype,
+            name=f"res{idx}_conv2",
         )(x)
-        x = tf.keras.layers.Add(name=f"res{idx}_add")([residual, x])
+        x = tf.keras.layers.Add(dtype=conv_dtype, name=f"res{idx}_add")([residual, x])
 
     llrs_out = tf.keras.layers.Conv2D(
-        bits, kernel_size=1, padding="same", activation=None, name="llrs"
+        bits, kernel_size=1, padding="same", activation=None, dtype=conv_dtype, name="llrs"
     )(x)
+    if fp16_io:
+        llrs_out = tf.keras.layers.Activation("linear", dtype="float16", name="llrs_fp16")(llrs_out)
 
-    model = tf.keras.Model(inputs=iq_input, outputs=llrs_out, name="SionnaPuschNeuralRx")
-    model.summary()
-
-    # Optional quick training loop (uses Sionna QAM mapper + AWGN/Rayleigh if available, else numpy fallback)
-    if train_steps > 0:
-        optimizer = tf.keras.optimizers.Adam(learning_rate=1e-3)
-        loss_fn = tf.keras.losses.BinaryCrossentropy(from_logits=True)
-        train_batch = 16
-        print(f"[BorrowPHY] Running {train_steps} training steps (sionna_installed={has_sionna})...")
-        for step in range(train_steps):
-            tx_bits = np.random.randint(0, 2, size=(train_batch, n_sym, n_sc, bits)).astype(np.float32)
-            # Simple Gray-like 16-QAM symbol mapping (re, im) + multipath/noise across N_rx antennas
-            re = (2.0 * tx_bits[..., 0] - 1.0) * (3.0 - 2.0 * tx_bits[..., 2]) / math.sqrt(10.0)
-            im = (2.0 * tx_bits[..., 1] - 1.0) * (3.0 - 2.0 * tx_bits[..., 3]) / math.sqrt(10.0)
-            noise_std = 0.15
-            iq_batch = np.zeros((train_batch, in_ch, n_sym, n_sc), dtype=np.float32)
-            for ant in range(n_rx):
-                iq_batch[:, ant, :, :] = re + np.random.normal(0.0, noise_std, size=re.shape)
-                iq_batch[:, n_rx + ant, :, :] = im + np.random.normal(0.0, noise_std, size=im.shape)
-
-            with tf.GradientTape() as tape:
-                pred_llrs = model(iq_batch, training=True)
-                loss = loss_fn(tx_bits, pred_llrs)
-            grads = tape.gradient(loss, model.trainable_variables)
-            optimizer.apply_gradients(zip(grads, model.trainable_variables))
-            if (step + 1) % max(1, train_steps // 5) == 0:
-                print(f"  step {step + 1}/{train_steps} | BCE loss = {float(loss):.4f}")
-
-    # Export ONNX via @tf.function + tf2onnx.convert.from_function (compatible with Keras 2 & Keras 3)
-    onnx_path = out_dir / "neural_rx.onnx"
-    input_spec = (
-        tf.TensorSpec(
-            (None if dynamic_batch else b, in_ch, n_sym, n_sc),
-            tf.float32,
-            name="iq_grid",
-        ),
+    return tf.keras.Model(
+        inputs=iq_input,
+        outputs=llrs_out,
+        name="SionnaPuschNeuralRxFP16" if fp16_io else "SionnaPuschNeuralRx",
     )
 
+
+def export_model_to_onnx(model, onnx_path: Path, input_spec, tf, tf2onnx) -> None:
     @tf.function(input_signature=input_spec)
     def serving_fn(iq_grid):
         return {"llrs": model(iq_grid, training=False)}
@@ -281,7 +246,6 @@ def run_sionna_mode(
         opset=17,
         output_path=str(onnx_path),
     )
-    # Ensure exact I/O tensor names ("iq_grid" and "llrs") matching ClaspRX EngineSchema
     init_names = {init.name for init in model_proto.graph.initializer}
     user_inputs = [t for t in model_proto.graph.input if t.name not in init_names]
     if user_inputs and user_inputs[0].name != "iq_grid":
@@ -305,12 +269,117 @@ def run_sionna_mode(
 
     try:
         import onnx
+
         onnx.checker.check_model(str(onnx_path))
-        print("[BorrowPHY] onnx.checker.check_model PASSED")
+        print(f"[BorrowPHY] onnx.checker.check_model PASSED: {onnx_path}")
     except Exception as exc:
         print(f"[BorrowPHY] warning: onnx.checker reported: {exc}")
 
-    # Generate ground-truth binary parity vectors
+
+def run_sionna_mode(
+    cfg: dict,
+    out_dir: Path,
+    train_steps: int,
+    num_res_blocks: int,
+    channels: int,
+    dynamic_batch: bool,
+    export_fp16: bool,
+    seed: int,
+) -> None:
+    """Full NVIDIA Sionna + TensorFlow/Keras ResNet-2D neural receiver export to ONNX."""
+    import numpy as np
+    import tensorflow as tf
+    import tf2onnx
+
+    try:
+        import sionna  # noqa: F401
+
+        has_sionna = True
+    except ImportError:
+        has_sionna = False
+
+    tf.random.set_seed(seed)
+    np.random.seed(seed)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    b = cfg["batch_size"]
+    n_rx = cfg["num_rx_ant"]
+    n_sym = cfg["num_ofdm_symbols"]
+    n_sc = cfg["num_subcarriers"]
+    bits = cfg["bits_per_symbol"]
+    in_ch = 2 * n_rx
+
+    model = build_keras_resnet(
+        in_ch=in_ch,
+        n_sym=n_sym,
+        n_sc=n_sc,
+        bits=bits,
+        batch_size=None if dynamic_batch else b,
+        num_res_blocks=num_res_blocks,
+        channels=channels,
+        fp16_io=False,
+    )
+    model.summary()
+
+    if train_steps > 0:
+        optimizer = tf.keras.optimizers.Adam(learning_rate=1e-3)
+        loss_fn = tf.keras.losses.BinaryCrossentropy(from_logits=True)
+        train_batch = 16
+        print(f"[BorrowPHY] Running {train_steps} training steps (sionna_installed={has_sionna})...")
+        for step in range(train_steps):
+            tx_bits = np.random.randint(0, 2, size=(train_batch, n_sym, n_sc, bits)).astype(np.float32)
+            re = (2.0 * tx_bits[..., 0] - 1.0) * (3.0 - 2.0 * tx_bits[..., 2]) / math.sqrt(10.0)
+            im = (2.0 * tx_bits[..., 1] - 1.0) * (3.0 - 2.0 * tx_bits[..., 3]) / math.sqrt(10.0)
+            noise_std = 0.15
+            iq_batch = np.zeros((train_batch, in_ch, n_sym, n_sc), dtype=np.float32)
+            for ant in range(n_rx):
+                iq_batch[:, ant, :, :] = re + np.random.normal(0.0, noise_std, size=re.shape)
+                iq_batch[:, n_rx + ant, :, :] = im + np.random.normal(0.0, noise_std, size=im.shape)
+
+            with tf.GradientTape() as tape:
+                pred_llrs = model(iq_batch, training=True)
+                loss = loss_fn(tx_bits, pred_llrs)
+            grads = tape.gradient(loss, model.trainable_variables)
+            optimizer.apply_gradients(zip(grads, model.trainable_variables))
+            if (step + 1) % max(1, train_steps // 5) == 0:
+                print(f"  step {step + 1}/{train_steps} | BCE loss = {float(loss):.4f}")
+
+    # 1. Export FP32 ONNX
+    onnx_path = out_dir / "neural_rx.onnx"
+    spec_f32 = (
+        tf.TensorSpec(
+            (None if dynamic_batch else b, in_ch, n_sym, n_sc),
+            tf.float32,
+            name="iq_grid",
+        ),
+    )
+    export_model_to_onnx(model, onnx_path, spec_f32, tf, tf2onnx)
+
+    # 2. Optional strongly-typed FP16 ONNX (mixed_float16 Conv2D + FP16 I/O tensors)
+    onnx_fp16_path = None
+    if export_fp16:
+        model_fp16 = build_keras_resnet(
+            in_ch=in_ch,
+            n_sym=n_sym,
+            n_sc=n_sc,
+            bits=bits,
+            batch_size=None if dynamic_batch else b,
+            num_res_blocks=num_res_blocks,
+            channels=channels,
+            fp16_io=True,
+        )
+        model_fp16.set_weights(model.get_weights())
+        onnx_fp16_path = out_dir / "neural_rx_fp16.onnx"
+        spec_f16 = (
+            tf.TensorSpec(
+                (None if dynamic_batch else b, in_ch, n_sym, n_sc),
+                tf.float16,
+                name="iq_grid",
+            ),
+        )
+        export_model_to_onnx(model_fp16, onnx_fp16_path, spec_f16, tf, tf2onnx)
+
+    # Generate ground-truth binary parity vectors (FP32 reference)
     test_iq = np.random.normal(0.0, 0.7, size=(b, in_ch, n_sym, n_sc)).astype(np.float32)
     test_llrs = model(test_iq, training=False).numpy().astype(np.float32)
 
@@ -322,7 +391,7 @@ def run_sionna_mode(
     iq_dims = (b, in_ch, n_sym, n_sc)
     llr_dims = (b, n_sym, n_sc, bits)
     trtexec_cmd = build_trtexec_command(
-        onnx_path=onnx_path,
+        onnx_path=onnx_fp16_path or onnx_path,
         engine_path=out_dir / "neural_rx_fp16.engine",
         iq_dims=iq_dims,
         dynamic_batch=dynamic_batch,
@@ -334,16 +403,19 @@ def run_sionna_mode(
         "llr_tensor_name": "llrs",
         "iq_dims": list(iq_dims),
         "llr_dims": list(llr_dims),
-        "dtype": "f32",
+        "dtype": "f16" if export_fp16 else "f32",
         "onnx_path": str(onnx_path),
+        "onnx_fp16_path": str(onnx_fp16_path) if onnx_fp16_path else None,
         "trtexec_command": trtexec_cmd,
     }
     (out_dir / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
     print(f"\n[BorrowPHY] Exported ONNX model to {onnx_path}")
+    if onnx_fp16_path:
+        print(f"[BorrowPHY] Exported strongly-typed FP16 ONNX to {onnx_fp16_path}")
+        print(f"  Build TRT 11 strongly-typed FP16 engine:")
+        print(f"  trtexec --onnx={onnx_fp16_path} --saveEngine={out_dir / 'neural_rx_fp16.engine'} --stronglyTyped")
     print(f"[BorrowPHY] Wrote ground-truth vectors: {iq_path}, {llr_path}")
-    print("\nBuild TensorRT FP16 engine with:\n")
-    print(trtexec_cmd)
 
 
 def main() -> None:
@@ -360,6 +432,7 @@ def main() -> None:
     parser.add_argument("--res-blocks", type=int, default=4)
     parser.add_argument("--channels", type=int, default=64)
     parser.add_argument("--dynamic-batch", action="store_true")
+    parser.add_argument("--fp16", action="store_true", help="Also export strongly-typed FP16 ONNX (neural_rx_fp16.onnx)")
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
 
@@ -374,6 +447,7 @@ def main() -> None:
             num_res_blocks=args.res_blocks,
             channels=args.channels,
             dynamic_batch=args.dynamic_batch,
+            export_fp16=args.fp16,
             seed=args.seed,
         )
 

@@ -84,4 +84,42 @@ mod tests {
         assert!(matches!(outcome, SubmitOutcome::FrameDropped { seq: 7 }));
         assert_eq!(pipe.frames_dropped(), 1);
     }
+
+    #[test]
+    fn f16_triple_buffered_pipeline_end_to_end() {
+        use zeph_iq::{SampleDtype, F16};
+
+        let shape = OfdmGridShape::nr_pusch_compact();
+        let plan = build_mock_plan(shape, TensorDtype::F16);
+        let engine = NeuralRxEngine::from_plan_bytes(
+            &plan,
+            EngineSchema::for_pusch(shape, TensorDtype::F16),
+        )
+        .expect("f16 engine");
+        let pool = SlotPool::new_with_dtype(shape, SampleDtype::F16, 4).expect("f16 pool");
+        let mut pipe =
+            TripleBufferedPipeline::new(&pool, &engine, PipelineConfig { num_streams: 3 })
+                .expect("f16 pipeline");
+
+        let val = F16::from_f32(0.5);
+        let mut completed = 0usize;
+        for seq in 0..6_u64 {
+            if let SubmitOutcome::EnqueuedAndRetired(out) = pipe
+                .submit_slot_f16(seq, |iq| iq.fill(val))
+                .expect("f16 submit")
+            {
+                let llrs = out.slot.as_llr_f16_slice();
+                assert_eq!(llrs.len(), shape.llr_len());
+                assert!((llrs[0].to_f32() - 1.0).abs() < 1e-2);
+                completed += 1;
+            }
+        }
+        pipe.flush(|out| {
+            let llrs = out.slot.as_llr_f16_slice();
+            assert!((llrs[0].to_f32() - 1.0).abs() < 1e-2);
+            completed += 1;
+        })
+        .expect("f16 flush");
+        assert_eq!(completed, 6);
+    }
 }

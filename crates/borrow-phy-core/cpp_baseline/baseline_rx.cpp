@@ -60,17 +60,17 @@ public:
 };
 
 struct SlotMem {
-    float* host_iq = nullptr;
-    float* dev_iq = nullptr;
-    float* dev_llr = nullptr;
-    float* host_llr = nullptr;
+    void* host_iq = nullptr;
+    void* dev_iq = nullptr;
+    void* dev_llr = nullptr;
+    void* host_llr = nullptr;
     cudaEvent_t ev = nullptr;
 
-    void init(size_t iq_len, size_t llr_len) {
-        cudaHostAlloc(reinterpret_cast<void**>(&host_iq), iq_len * sizeof(float), cudaHostAllocDefault);
-        cudaMalloc(reinterpret_cast<void**>(&dev_iq), iq_len * sizeof(float));
-        cudaMalloc(reinterpret_cast<void**>(&dev_llr), llr_len * sizeof(float));
-        cudaHostAlloc(reinterpret_cast<void**>(&host_llr), llr_len * sizeof(float), cudaHostAllocDefault);
+    void init(size_t iq_bytes, size_t llr_bytes) {
+        cudaHostAlloc(&host_iq, iq_bytes, cudaHostAllocDefault);
+        cudaMalloc(&dev_iq, iq_bytes);
+        cudaMalloc(&dev_llr, llr_bytes);
+        cudaHostAlloc(&host_llr, llr_bytes, cudaHostAllocDefault);
         cudaEventCreateWithFlags(&ev, cudaEventDisableTiming);
     }
 
@@ -138,6 +138,7 @@ int main(int argc, char** argv) {
     size_t measure_slots = 2000;
     int numerology = 1;
     std::string profile = "compact";
+    std::string dtype = "f32";
     std::string engine_path;
     std::string csv_path;
 
@@ -155,21 +156,32 @@ int main(int argc, char** argv) {
         else if (arg == "--slots") measure_slots = std::stoull(next());
         else if (arg == "--numerology") numerology = std::stoi(next());
         else if (arg == "--profile") profile = next();
+        else if (arg == "--dtype") dtype = next();
         else if (arg == "--engine") engine_path = next();
         else if (arg == "--csv") csv_path = next();
     }
 
+    const bool is_f16 = (dtype == "f16" || dtype == "fp16");
+    const size_t elem_bytes = is_f16 ? 2 : 4;
     const GridShape shape = shape_from_profile(profile);
+    const size_t iq_bytes = shape.iq_len() * elem_bytes;
+    const size_t llr_bytes = shape.llr_len() * elem_bytes;
     const uint64_t slot_budget_us = (numerology == 2) ? 250 : 500;
     const size_t pool_size = num_streams + 1;
 
     std::vector<SlotMem> pool(pool_size);
+#ifdef BORROWPHY_CUDA_TRT
+    for (auto& s : pool) s.init(iq_bytes, llr_bytes);
+    std::vector<uint8_t> template_iq_bytes(iq_bytes, 0x38);
+#else
+    (void)iq_bytes;
+    (void)llr_bytes;
     for (auto& s : pool) s.init(shape.iq_len(), shape.llr_len());
-
     std::vector<float> template_iq(shape.iq_len());
     for (size_t i = 0; i < shape.iq_len(); ++i) {
         template_iq[i] = (static_cast<float>(i % 97) / 48.5f) - 1.0f;
     }
+#endif
 
 #ifdef BORROWPHY_CUDA_TRT
     if (engine_path.empty()) {
@@ -236,14 +248,14 @@ int main(int argc, char** argv) {
 
             auto t0 = Clock::now();
 #ifdef BORROWPHY_CUDA_TRT
-            std::memcpy(pool[sid].host_iq, template_iq.data(), shape.iq_len() * sizeof(float));
+            std::memcpy(pool[sid].host_iq, template_iq_bytes.data(), iq_bytes);
             cudaMemcpyAsync(pool[sid].dev_iq, pool[sid].host_iq,
-                            shape.iq_len() * sizeof(float), cudaMemcpyHostToDevice, streams[st]);
+                            iq_bytes, cudaMemcpyHostToDevice, streams[st]);
             contexts[st]->setTensorAddress("iq_grid", pool[sid].dev_iq);
             contexts[st]->setTensorAddress("llrs", pool[sid].dev_llr);
             contexts[st]->enqueueV3(streams[st]);
             cudaMemcpyAsync(pool[sid].host_llr, pool[sid].dev_llr,
-                            shape.llr_len() * sizeof(float), cudaMemcpyDeviceToHost, streams[st]);
+                            llr_bytes, cudaMemcpyDeviceToHost, streams[st]);
             cudaEventRecord(pool[sid].ev, streams[st]);
 #else
             (void)st;
@@ -292,10 +304,10 @@ int main(int argc, char** argv) {
     const double miss_pct = static_cast<double>(over_budget) * 100.0 / static_cast<double>(samples_ns.size());
 
 #ifdef BORROWPHY_CUDA_TRT
-    const char* backend_short = "cuda-trt";
+    const char* backend_short = is_f16 ? "cuda-trt-f16" : "cuda-trt";
     for (auto& st : streams) cudaStreamDestroy(st);
 #else
-    const char* backend_short = "mock-gpu";
+    const char* backend_short = is_f16 ? "mock-gpu-f16" : "mock-gpu";
 #endif
     for (auto& s : pool) s.destroy();
 

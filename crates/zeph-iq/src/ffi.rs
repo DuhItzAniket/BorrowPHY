@@ -13,6 +13,8 @@ use core::fmt;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::grid::{SampleDtype, F16};
+
 /// Error returned by the CUDA runtime or mock GPU backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CudaError {
@@ -164,8 +166,9 @@ mod backend {
     }
 
     pub(crate) struct RawPinnedBuffer {
-        ptr: NonNull<f32>,
+        ptr: NonNull<u8>,
         len: usize,
+        dtype: SampleDtype,
     }
 
     // SAFETY: Page-locked host memory allocated by `cudaHostAlloc` can be sent across threads.
@@ -174,9 +177,9 @@ mod backend {
     unsafe impl Sync for RawPinnedBuffer {}
 
     impl RawPinnedBuffer {
-        pub(crate) fn new_zeroed(len: usize) -> Result<Self, CudaError> {
+        pub(crate) fn new_zeroed(len: usize, dtype: SampleDtype) -> Result<Self, CudaError> {
             let bytes = len
-                .checked_mul(core::mem::size_of::<f32>())
+                .checked_mul(dtype.byte_size())
                 .ok_or(CudaError {
                     code: -1,
                     context: "pinned buffer byte size overflow",
@@ -185,30 +188,47 @@ mod backend {
             // SAFETY: `raw` receives a page-locked allocation of `bytes` bytes from CUDA runtime.
             let code = unsafe { cudaHostAlloc(&mut raw, bytes.max(4), CUDA_HOST_ALLOC_DEFAULT) };
             check(code, "cudaHostAlloc")?;
-            let ptr = NonNull::new(raw.cast::<f32>()).ok_or(CudaError {
+            let ptr = NonNull::new(raw.cast::<u8>()).ok_or(CudaError {
                 code: -1,
                 context: "cudaHostAlloc returned null",
             })?;
-            // SAFETY: `ptr` is newly allocated and exclusively owned; zero-initializing `len` f32s is valid.
-            unsafe { core::ptr::write_bytes(ptr.as_ptr(), 0, len) };
-            Ok(Self { ptr, len })
+            // SAFETY: `ptr` is newly allocated and exclusively owned; zero-initializing `bytes` is valid.
+            unsafe { core::ptr::write_bytes(ptr.as_ptr(), 0, bytes) };
+            Ok(Self { ptr, len, dtype })
         }
 
         /// # Safety
-        /// Caller must hold exclusive lease on the owning `SlotStorage` and ensure no GPU DMA
-        /// is currently writing to this host buffer.
-        pub(crate) unsafe fn as_slice(&self) -> &[f32] {
-            // SAFETY: Upheld by caller's exclusive lease and non-overlapping DMA invariant.
-            unsafe { core::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+        /// Caller must hold exclusive lease on `SlotStorage` and ensure no GPU DMA writes concurrently.
+        pub(crate) unsafe fn as_f32_slice(&self) -> &[f32] {
+            assert_eq!(self.dtype, SampleDtype::F32, "slot buffer is not SampleDtype::F32");
+            // SAFETY: Page-locked allocation is 4096-byte aligned; exclusive lease upheld by caller.
+            unsafe { core::slice::from_raw_parts(self.ptr.as_ptr().cast::<f32>(), self.len) }
         }
 
         /// # Safety
-        /// Caller must hold exclusive lease on the owning `SlotStorage` and ensure no GPU DMA
-        /// is currently reading from or writing to this host buffer.
+        /// Caller must hold exclusive lease on `SlotStorage` and ensure no GPU DMA accesses concurrently.
         #[allow(clippy::mut_from_ref)]
-        pub(crate) unsafe fn as_mut_slice(&self) -> &mut [f32] {
-            // SAFETY: Upheld by caller's exclusive lease and typestate `HostPinned` invariant.
-            unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+        pub(crate) unsafe fn as_f32_mut_slice(&self) -> &mut [f32] {
+            assert_eq!(self.dtype, SampleDtype::F32, "slot buffer is not SampleDtype::F32");
+            // SAFETY: Page-locked allocation is 4096-byte aligned; exclusive lease upheld by caller.
+            unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr().cast::<f32>(), self.len) }
+        }
+
+        /// # Safety
+        /// Caller must hold exclusive lease on `SlotStorage` and ensure no GPU DMA writes concurrently.
+        pub(crate) unsafe fn as_f16_slice(&self) -> &[F16] {
+            assert_eq!(self.dtype, SampleDtype::F16, "slot buffer is not SampleDtype::F16");
+            // SAFETY: Page-locked allocation is 4096-byte aligned; exclusive lease upheld by caller.
+            unsafe { core::slice::from_raw_parts(self.ptr.as_ptr().cast::<F16>(), self.len) }
+        }
+
+        /// # Safety
+        /// Caller must hold exclusive lease on `SlotStorage` and ensure no GPU DMA accesses concurrently.
+        #[allow(clippy::mut_from_ref)]
+        pub(crate) unsafe fn as_f16_mut_slice(&self) -> &mut [F16] {
+            assert_eq!(self.dtype, SampleDtype::F16, "slot buffer is not SampleDtype::F16");
+            // SAFETY: Page-locked allocation is 4096-byte aligned; exclusive lease upheld by caller.
+            unsafe { core::slice::from_raw_parts_mut(self.ptr.as_ptr().cast::<F16>(), self.len) }
         }
 
         pub(crate) fn as_void_ptr(&self) -> *mut c_void {
@@ -216,7 +236,7 @@ mod backend {
         }
 
         pub(crate) fn byte_len(&self) -> usize {
-            self.len * core::mem::size_of::<f32>()
+            self.len * self.dtype.byte_size()
         }
     }
 
@@ -230,6 +250,7 @@ mod backend {
     pub(crate) struct RawDeviceBuffer {
         ptr: NonNull<c_void>,
         len: usize,
+        dtype: SampleDtype,
     }
 
     // SAFETY: CUDA device pointers are valid across host threads within the CUDA context.
@@ -238,9 +259,9 @@ mod backend {
     unsafe impl Sync for RawDeviceBuffer {}
 
     impl RawDeviceBuffer {
-        pub(crate) fn new(len: usize) -> Result<Self, CudaError> {
+        pub(crate) fn new(len: usize, dtype: SampleDtype) -> Result<Self, CudaError> {
             let bytes = len
-                .checked_mul(core::mem::size_of::<f32>())
+                .checked_mul(dtype.byte_size())
                 .ok_or(CudaError {
                     code: -1,
                     context: "device buffer byte size overflow",
@@ -253,7 +274,7 @@ mod backend {
                 code: -1,
                 context: "cudaMalloc returned null",
             })?;
-            Ok(Self { ptr, len })
+            Ok(Self { ptr, len, dtype })
         }
 
         pub(crate) fn as_void_ptr(&self) -> *mut c_void {
@@ -262,6 +283,10 @@ mod backend {
 
         pub(crate) fn len(&self) -> usize {
             self.len
+        }
+
+        pub(crate) fn byte_len(&self) -> usize {
+            self.len * self.dtype.byte_size()
         }
     }
 
@@ -277,7 +302,7 @@ mod backend {
         src: &RawPinnedBuffer,
         stream: &RawStream,
     ) -> Result<(), CudaError> {
-        debug_assert_eq!(dst.len() * core::mem::size_of::<f32>(), src.byte_len());
+        debug_assert_eq!(dst.byte_len(), src.byte_len());
         // SAFETY: `dst` is a valid device allocation and `src` is a valid page-locked host
         // allocation of identical byte length; typestate guarantees host will not mutate `src`
         // until the stream event completes.
@@ -298,7 +323,7 @@ mod backend {
         src: &RawDeviceBuffer,
         stream: &RawStream,
     ) -> Result<(), CudaError> {
-        debug_assert_eq!(src.len() * core::mem::size_of::<f32>(), dst.byte_len());
+        debug_assert_eq!(src.byte_len(), dst.byte_len());
         // SAFETY: `dst` is a valid page-locked host allocation and `src` is a valid device
         // allocation of identical byte length; typestate guarantees host will not read `dst`
         // until the stream event completes.
@@ -373,7 +398,10 @@ mod backend {
     }
 
     pub(crate) struct RawPinnedBuffer {
-        data: UnsafeCell<Box<[f32]>>,
+        // 4-byte-aligned backing storage valid for both `f32` and `F16` (`u16`).
+        data: UnsafeCell<Box<[u32]>>,
+        len: usize,
+        dtype: SampleDtype,
     }
 
     // SAFETY: Mock buffer owns a heap-allocated boxed slice; access is strictly serialized by
@@ -383,30 +411,53 @@ mod backend {
     unsafe impl Sync for RawPinnedBuffer {}
 
     impl RawPinnedBuffer {
-        pub(crate) fn new_zeroed(len: usize) -> Result<Self, CudaError> {
+        pub(crate) fn new_zeroed(len: usize, dtype: SampleDtype) -> Result<Self, CudaError> {
+            let bytes = len * dtype.byte_size();
+            let words = bytes.div_ceil(4).max(1);
             Ok(Self {
-                data: UnsafeCell::new(vec![0.0_f32; len].into_boxed_slice()),
+                data: UnsafeCell::new(vec![0_u32; words].into_boxed_slice()),
+                len,
+                dtype,
             })
         }
 
         /// # Safety
-        /// Caller must hold exclusive lease on the owning `SlotStorage`.
-        pub(crate) unsafe fn as_slice(&self) -> &[f32] {
-            // SAFETY: Exclusive lease on `SlotStorage` guarantees no concurrent mutable reference.
-            unsafe { &*self.data.get() }
+        /// Caller must hold exclusive lease on `SlotStorage`.
+        pub(crate) unsafe fn as_f32_slice(&self) -> &[f32] {
+            assert_eq!(self.dtype, SampleDtype::F32, "slot buffer is not SampleDtype::F32");
+            // SAFETY: 4-byte aligned `u32` backing slice has >= `len * 4` bytes; exclusive lease held.
+            unsafe { core::slice::from_raw_parts((*self.data.get()).as_ptr().cast::<f32>(), self.len) }
         }
 
         /// # Safety
-        /// Caller must hold exclusive lease on the owning `SlotStorage`.
+        /// Caller must hold exclusive lease on `SlotStorage`.
         #[allow(clippy::mut_from_ref)]
-        pub(crate) unsafe fn as_mut_slice(&self) -> &mut [f32] {
-            // SAFETY: Exclusive lease on `SlotStorage` guarantees unique mutable access.
-            unsafe { &mut *self.data.get() }
+        pub(crate) unsafe fn as_f32_mut_slice(&self) -> &mut [f32] {
+            assert_eq!(self.dtype, SampleDtype::F32, "slot buffer is not SampleDtype::F32");
+            // SAFETY: 4-byte aligned `u32` backing slice has >= `len * 4` bytes; unique lease held.
+            unsafe { core::slice::from_raw_parts_mut((*self.data.get()).as_mut_ptr().cast::<f32>(), self.len) }
+        }
+
+        /// # Safety
+        /// Caller must hold exclusive lease on `SlotStorage`.
+        pub(crate) unsafe fn as_f16_slice(&self) -> &[F16] {
+            assert_eq!(self.dtype, SampleDtype::F16, "slot buffer is not SampleDtype::F16");
+            // SAFETY: 4-byte aligned `u32` backing slice has >= `len * 2` bytes; exclusive lease held.
+            unsafe { core::slice::from_raw_parts((*self.data.get()).as_ptr().cast::<F16>(), self.len) }
+        }
+
+        /// # Safety
+        /// Caller must hold exclusive lease on `SlotStorage`.
+        #[allow(clippy::mut_from_ref)]
+        pub(crate) unsafe fn as_f16_mut_slice(&self) -> &mut [F16] {
+            assert_eq!(self.dtype, SampleDtype::F16, "slot buffer is not SampleDtype::F16");
+            // SAFETY: 4-byte aligned `u32` backing slice has >= `len * 2` bytes; unique lease held.
+            unsafe { core::slice::from_raw_parts_mut((*self.data.get()).as_mut_ptr().cast::<F16>(), self.len) }
         }
     }
 
     pub(crate) struct RawDeviceBuffer {
-        data: UnsafeCell<Box<[f32]>>,
+        data: UnsafeCell<Box<[u32]>>,
         len: usize,
     }
 
@@ -416,9 +467,11 @@ mod backend {
     unsafe impl Sync for RawDeviceBuffer {}
 
     impl RawDeviceBuffer {
-        pub(crate) fn new(len: usize) -> Result<Self, CudaError> {
+        pub(crate) fn new(len: usize, dtype: SampleDtype) -> Result<Self, CudaError> {
+            let bytes = len * dtype.byte_size();
+            let words = bytes.div_ceil(4).max(1);
             Ok(Self {
-                data: UnsafeCell::new(vec![0.0_f32; len].into_boxed_slice()),
+                data: UnsafeCell::new(vec![0_u32; words].into_boxed_slice()),
                 len,
             })
         }
@@ -485,13 +538,13 @@ pub(crate) struct SlotStorage {
 }
 
 impl SlotStorage {
-    pub(crate) fn new(iq_len: usize, llr_len: usize) -> Result<Self, CudaError> {
+    pub(crate) fn new(iq_len: usize, llr_len: usize, dtype: SampleDtype) -> Result<Self, CudaError> {
         Ok(Self {
             in_use: AtomicBool::new(false),
-            host_iq: backend::RawPinnedBuffer::new_zeroed(iq_len)?,
-            dev_iq: backend::RawDeviceBuffer::new(iq_len)?,
-            dev_llr: backend::RawDeviceBuffer::new(llr_len)?,
-            host_llr: backend::RawPinnedBuffer::new_zeroed(llr_len)?,
+            host_iq: backend::RawPinnedBuffer::new_zeroed(iq_len, dtype)?,
+            dev_iq: backend::RawDeviceBuffer::new(iq_len, dtype)?,
+            dev_llr: backend::RawDeviceBuffer::new(llr_len, dtype)?,
+            host_llr: backend::RawPinnedBuffer::new_zeroed(llr_len, dtype)?,
             event: RawEvent::new()?,
         })
     }
@@ -513,19 +566,34 @@ pub(crate) struct ExclusiveSlotLease<'pool> {
 }
 
 impl<'pool> ExclusiveSlotLease<'pool> {
-    pub(crate) fn host_iq(&self) -> &[f32] {
+    pub(crate) fn host_iq_f32(&self) -> &[f32] {
         // SAFETY: `ExclusiveSlotLease` guarantees unique access to `self.storage`.
-        unsafe { self.storage.host_iq.as_slice() }
+        unsafe { self.storage.host_iq.as_f32_slice() }
     }
 
-    pub(crate) fn host_iq_mut(&mut self) -> &mut [f32] {
+    pub(crate) fn host_iq_f32_mut(&mut self) -> &mut [f32] {
         // SAFETY: `ExclusiveSlotLease` guarantees unique mutable access to `self.storage`.
-        unsafe { self.storage.host_iq.as_mut_slice() }
+        unsafe { self.storage.host_iq.as_f32_mut_slice() }
     }
 
-    pub(crate) fn host_llr(&self) -> &[f32] {
+    pub(crate) fn host_llr_f32(&self) -> &[f32] {
         // SAFETY: `ExclusiveSlotLease` guarantees unique access to `self.storage`.
-        unsafe { self.storage.host_llr.as_slice() }
+        unsafe { self.storage.host_llr.as_f32_slice() }
+    }
+
+    pub(crate) fn host_iq_f16(&self) -> &[F16] {
+        // SAFETY: `ExclusiveSlotLease` guarantees unique access to `self.storage`.
+        unsafe { self.storage.host_iq.as_f16_slice() }
+    }
+
+    pub(crate) fn host_iq_f16_mut(&mut self) -> &mut [F16] {
+        // SAFETY: `ExclusiveSlotLease` guarantees unique mutable access to `self.storage`.
+        unsafe { self.storage.host_iq.as_f16_mut_slice() }
+    }
+
+    pub(crate) fn host_llr_f16(&self) -> &[F16] {
+        // SAFETY: `ExclusiveSlotLease` guarantees unique access to `self.storage`.
+        unsafe { self.storage.host_llr.as_f16_slice() }
     }
 
     pub(crate) fn memcpy_h2d_async(&mut self, stream: &RawStream) -> Result<(), CudaError> {

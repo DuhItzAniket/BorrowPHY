@@ -8,7 +8,7 @@ mod nvtx;
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use borrow_phy_core::{
     evaluate_llr_parity, read_f32_bin, PipelineConfig, SubmitOutcome, TripleBufferedPipeline,
@@ -16,7 +16,7 @@ use borrow_phy_core::{
 use clasp_rx::{build_mock_plan, EngineSchema, NeuralRxEngine, TensorDtype};
 use histogram::LatencyHistogram;
 use nvtx::NvtxRange;
-use zeph_iq::{OfdmGridShape, SlotPool};
+use zeph_iq::{OfdmGridShape, SampleDtype, SlotPool, F16};
 
 struct BenchArgs {
     num_streams: usize,
@@ -24,6 +24,7 @@ struct BenchArgs {
     measure_slots: usize,
     numerology: u8,
     profile: String,
+    dtype: SampleDtype,
     engine_path: Option<PathBuf>,
     parity_dir: Option<PathBuf>,
     parity_tol: f32,
@@ -39,6 +40,7 @@ impl Default for BenchArgs {
             measure_slots: 2_000,
             numerology: 1,
             profile: "compact".to_string(),
+            dtype: SampleDtype::F32,
             engine_path: None,
             parity_dir: None,
             parity_tol: 1e-2,
@@ -72,6 +74,14 @@ fn parse_args() -> Result<BenchArgs, String> {
             "--profile" => {
                 args.profile = it.next().ok_or("missing value for --profile")?;
             }
+            "--dtype" => {
+                let v = it.next().ok_or("missing value for --dtype")?;
+                args.dtype = match v.as_str() {
+                    "f32" | "fp32" => SampleDtype::F32,
+                    "f16" | "fp16" => SampleDtype::F16,
+                    other => return Err(format!("invalid --dtype '{other}' (expected f32 | f16)")),
+                };
+            }
             "--engine" => {
                 let v = it.next().ok_or("missing value for --engine")?;
                 args.engine_path = Some(PathBuf::from(v));
@@ -102,6 +112,7 @@ fn parse_args() -> Result<BenchArgs, String> {
                      --slots <N>           Measured slots (default: 2000)\n  \
                      --numerology <1|2>    5G NR numerology (1=500us, 2=250us; default: 1)\n  \
                      --profile <name>      Grid profile: compact | 51rb | 273rb (default: compact)\n  \
+                     --dtype <f32|f16>     I/O tensor & pinned DMA precision (default: f32)\n  \
                      --engine <path>       TensorRT .engine file (required for cuda-trt)\n  \
                      --parity-dir <dir>    Directory with iq_input.bin and llr_expected.bin\n  \
                      --parity-tol <f32>    MaxAE parity tolerance (default: 1e-2)\n  \
@@ -144,7 +155,8 @@ fn main() -> ExitCode {
         }
     };
 
-    let schema = EngineSchema::for_pusch(shape, TensorDtype::F32);
+    let trt_dtype = TensorDtype::from(args.dtype);
+    let schema = EngineSchema::for_pusch(shape, trt_dtype);
     let engine = match &args.engine_path {
         Some(path) => match NeuralRxEngine::from_plan_file(path, schema) {
             Ok(e) => e,
@@ -154,7 +166,7 @@ fn main() -> ExitCode {
             }
         },
         None => {
-            let mock_plan = build_mock_plan(shape, TensorDtype::F32);
+            let mock_plan = build_mock_plan(shape, trt_dtype);
             match NeuralRxEngine::from_plan_bytes(&mock_plan, schema) {
                 Ok(e) => e,
                 Err(err) => {
@@ -166,7 +178,7 @@ fn main() -> ExitCode {
     };
 
     let pool_slots = args.num_streams + 1;
-    let pool = match SlotPool::new(shape, pool_slots) {
+    let pool = match SlotPool::new_with_dtype(shape, args.dtype, pool_slots) {
         Ok(p) => p,
         Err(err) => {
             eprintln!("error creating SlotPool: {err}");
@@ -188,7 +200,7 @@ fn main() -> ExitCode {
         }
     };
 
-    // Optional numerical parity verification against Sionna ground-truth vectors.
+    // Optional numerical parity verification against Sionna FP32 ground-truth vectors.
     if let Some(dir) = &args.parity_dir {
         let iq_path = dir.join("iq_input.bin");
         let llr_path = dir.join("llr_expected.bin");
@@ -217,42 +229,68 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
 
-        let _ = pipeline
-            .submit_slot(0, |dst| dst.copy_from_slice(&iq_vec))
-            .expect("parity submit failed");
-        let mut actual_llr = Vec::new();
-        pipeline
-            .flush(|out| {
-                actual_llr.extend_from_slice(out.slot.as_llr_slice());
-            })
-            .expect("parity flush failed");
+        let mut actual_llr = Vec::with_capacity(shape.llr_len());
+        match args.dtype {
+            SampleDtype::F32 => {
+                let _ = pipeline
+                    .submit_slot(0, |dst| dst.copy_from_slice(&iq_vec))
+                    .expect("parity submit failed");
+                pipeline
+                    .flush(|out| actual_llr.extend_from_slice(out.slot.as_llr_slice()))
+                    .expect("parity flush failed");
+            }
+            SampleDtype::F16 => {
+                let iq_f16: Vec<F16> = iq_vec.iter().map(|&v| F16::from_f32(v)).collect();
+                let _ = pipeline
+                    .submit_slot_f16(0, |dst| dst.copy_from_slice(&iq_f16))
+                    .expect("parity f16 submit failed");
+                pipeline
+                    .flush(|out| {
+                        actual_llr.extend(out.slot.as_llr_f16_slice().iter().map(|v| v.to_f32()));
+                    })
+                    .expect("parity f16 flush failed");
+            }
+        }
 
         let report = evaluate_llr_parity(&actual_llr, &llr_expected);
-        println!("=== Numerical Parity Verification ===");
+        println!("=== Numerical Parity Verification ({:?}) ===", args.dtype);
         println!("  Elements compared  : {}", report.num_elements);
         println!("  MAE                : {:.6e}", report.mae);
         println!("  Max Absolute Error : {:.6e}", report.max_abs_err);
         println!("  RMSE               : {:.6e}", report.rmse);
         println!("  Sign mismatch rate : {:.4}%", report.sign_mismatch_rate * 100.0);
         if !report.within_tolerance(args.parity_tol) {
-            eprintln!("PARITY FAILED: max_abs_err ({:.6e}) exceeded {:.6e}", report.max_abs_err, args.parity_tol);
+            eprintln!(
+                "PARITY FAILED: max_abs_err ({:.6e}) exceeded {:.6e}",
+                report.max_abs_err, args.parity_tol
+            );
             return ExitCode::FAILURE;
         }
         println!("  Status             : PASS (max_abs_err <= {:.2e})\n", args.parity_tol);
     }
 
-    // Prepare reusable synthetic I/Q slot payload to avoid RNG overhead in the hot loop.
-    let template_iq: Vec<f32> = (0..shape.iq_len())
+    // Pre-build reusable slot payload (zero conversion overhead on the hot path).
+    let template_iq_f32: Vec<f32> = (0..shape.iq_len())
         .map(|i| (((i % 97) as f32) / 48.5) - 1.0)
         .collect();
+    let template_iq_f16: Vec<F16> = template_iq_f32.iter().map(|&v| F16::from_f32(v)).collect();
 
     // Warmup phase.
     {
         let _nvtx = NvtxRange::push(b"borrowphy_warmup\0");
         for seq in 0..args.warmup_slots as u64 {
-            let _ = pipeline
-                .submit_slot(seq, |dst| dst.copy_from_slice(&template_iq))
-                .expect("warmup submit");
+            match args.dtype {
+                SampleDtype::F32 => {
+                    let _ = pipeline
+                        .submit_slot(seq, |dst| dst.copy_from_slice(&template_iq_f32))
+                        .expect("warmup submit");
+                }
+                SampleDtype::F16 => {
+                    let _ = pipeline
+                        .submit_slot_f16(seq, |dst| dst.copy_from_slice(&template_iq_f16))
+                        .expect("warmup f16 submit");
+                }
+            }
         }
         pipeline.flush(|_| {}).expect("warmup flush");
     }
@@ -264,48 +302,57 @@ fn main() -> ExitCode {
     {
         let _nvtx = NvtxRange::push(b"borrowphy_measure\0");
         if let Some(period_us) = args.open_loop_period_us {
-            use std::time::Duration;
             let period = Duration::from_micros(period_us);
             for i in 0..args.measure_slots as u64 {
                 let target_arrival = wall_start + period.saturating_mul(i as u32);
                 while Instant::now() < target_arrival {
-                    // Drain completed GPU slots while pacing arrival cadence.
                     let _ = pipeline.drain_ready(|out| {
                         hist.record_ns(out.latency.as_nanos() as u64);
                     });
                     std::hint::spin_loop();
                 }
                 let seq = (args.warmup_slots as u64) + i;
-                let _ = pipeline
-                    .try_submit_open_loop(
-                        seq,
-                        target_arrival,
-                        |dst| dst.copy_from_slice(&template_iq),
-                        |out| {
-                            hist.record_ns(out.latency.as_nanos() as u64);
-                        },
-                    )
-                    .expect("open-loop submit");
+                match args.dtype {
+                    SampleDtype::F32 => {
+                        let _ = pipeline
+                            .try_submit_open_loop(
+                                seq,
+                                target_arrival,
+                                |dst| dst.copy_from_slice(&template_iq_f32),
+                                |out| hist.record_ns(out.latency.as_nanos() as u64),
+                            )
+                            .expect("open-loop submit");
+                    }
+                    SampleDtype::F16 => {
+                        let _ = pipeline
+                            .try_submit_open_loop_f16(
+                                seq,
+                                target_arrival,
+                                |dst| dst.copy_from_slice(&template_iq_f16),
+                                |out| hist.record_ns(out.latency.as_nanos() as u64),
+                            )
+                            .expect("open-loop f16 submit");
+                    }
+                }
             }
         } else {
             for i in 0..args.measure_slots as u64 {
                 let seq = (args.warmup_slots as u64) + i;
-                match pipeline
-                    .submit_slot(seq, |dst| dst.copy_from_slice(&template_iq))
-                    .expect("measure submit")
-                {
-                    SubmitOutcome::Enqueued => {}
-                    SubmitOutcome::EnqueuedAndRetired(out) => {
-                        hist.record_ns(out.latency.as_nanos() as u64);
-                    }
-                    SubmitOutcome::FrameDropped { .. } => {}
+                let outcome = match args.dtype {
+                    SampleDtype::F32 => pipeline
+                        .submit_slot(seq, |dst| dst.copy_from_slice(&template_iq_f32))
+                        .expect("measure submit"),
+                    SampleDtype::F16 => pipeline
+                        .submit_slot_f16(seq, |dst| dst.copy_from_slice(&template_iq_f16))
+                        .expect("measure f16 submit"),
+                };
+                if let SubmitOutcome::EnqueuedAndRetired(out) = outcome {
+                    hist.record_ns(out.latency.as_nanos() as u64);
                 }
             }
         }
         pipeline
-            .flush(|out| {
-                hist.record_ns(out.latency.as_nanos() as u64);
-            })
+            .flush(|out| hist.record_ns(out.latency.as_nanos() as u64))
             .expect("measure flush");
     }
     let wall_elapsed = wall_start.elapsed();
@@ -322,14 +369,18 @@ fn main() -> ExitCode {
     };
     let drop_rate_pct = (dropped_during as f64) * 100.0 / (args.measure_slots.max(1) as f64);
 
+    let dtype_tag = match args.dtype {
+        SampleDtype::F32 => "f32",
+        SampleDtype::F16 => "f16",
+    };
     let backend_label = if cfg!(feature = "cuda-trt") {
-        "cuda-trt (NVIDIA TensorRT 10 + CUDA)"
+        "cuda-trt (NVIDIA TensorRT 10/11 + CUDA)"
     } else {
         "mock-gpu (CPU emulation)"
     };
 
     println!("=== BorrowPHY Benchmark Report ===");
-    println!("  Backend            : {backend_label}");
+    println!("  Backend            : {backend_label} [{dtype_tag}]");
     println!("  Grid profile       : {} ({:?})", args.profile, shape.iq_dims());
     println!("  Concurrent streams : {}", args.num_streams);
     println!("  Measured slots     : {}", summary.count);
@@ -359,7 +410,13 @@ fn main() -> ExitCode {
                         "runtime,backend,profile,streams,slots,numerology,slots_per_sec,mbps,min_us,mean_us,p50_us,p90_us,p99_us,p999_us,max_us,jitter_us,deadline_miss_pct,drop_rate_pct"
                     );
                 }
-                let backend_short = if cfg!(feature = "cuda-trt") { "cuda-trt" } else { "mock-gpu" };
+                let backend_short = if cfg!(feature = "cuda-trt") {
+                    if args.dtype == SampleDtype::F16 { "cuda-trt-f16" } else { "cuda-trt" }
+                } else if args.dtype == SampleDtype::F16 {
+                    "mock-gpu-f16"
+                } else {
+                    "mock-gpu"
+                };
                 let _ = writeln!(
                     f,
                     "rust,{backend_short},{},{},{},{},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.4}",

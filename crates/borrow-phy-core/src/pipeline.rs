@@ -8,8 +8,8 @@ use core::fmt;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use clasp_rx::{ClaspError, ExecutionContext, NeuralRxEngine};
-use zeph_iq::{CompletedSlot, CudaError, CudaStream, InFlightSlot, OfdmGridShape, SlotPool};
+use clasp_rx::{ClaspError, ExecutionContext, NeuralRxEngine, TensorDtype};
+use zeph_iq::{CompletedSlot, CudaError, CudaStream, InFlightSlot, OfdmGridShape, SlotPool, F16};
 
 /// Error returned by [`TripleBufferedPipeline`] operations.
 #[derive(Debug)]
@@ -123,6 +123,11 @@ impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
         if pool.shape() != engine.shape() {
             return Err(PipelineError::InvalidConfig(
                 "SlotPool OfdmGridShape must match NeuralRxEngine schema shape",
+            ));
+        }
+        if TensorDtype::from(pool.dtype()) != engine.schema().dtype {
+            return Err(PipelineError::InvalidConfig(
+                "SlotPool SampleDtype must match NeuralRxEngine schema dtype",
             ));
         }
 
@@ -276,6 +281,97 @@ impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
 
         pinned.set_seq(seq);
         fill_iq(pinned.as_iq_mut_slice());
+
+        let stream_idx = self.next_stream;
+        self.next_stream = (self.next_stream + 1) % self.streams.len();
+        let stream = &self.streams[stream_idx];
+        let ctx = &mut self.contexts[stream_idx];
+
+        let mut in_flight = pinned.submit_h2d(stream)?;
+        ctx.enqueue_slot(&mut in_flight, stream)?;
+        in_flight.enqueue_d2h(stream)?;
+
+        self.in_flight.push_back(InFlightEntry {
+            slot: in_flight,
+            submitted_at: scheduled_arrival,
+            stream_idx,
+        });
+        self.frames_submitted += 1;
+        Ok(SubmitOutcome::Enqueued)
+    }
+
+    /// Closed-loop half-bandwidth FP16 slot submission into page-locked `F16` memory.
+    pub fn submit_slot_f16<F>(
+        &mut self,
+        seq: u64,
+        fill_iq: F,
+    ) -> Result<SubmitOutcome<'pool>, PipelineError>
+    where
+        F: FnOnce(&mut [F16]),
+    {
+        let retired = if self.in_flight.len() >= self.streams.len() {
+            Some(self.retire_oldest()?)
+        } else {
+            None
+        };
+
+        let Some(mut pinned) = self.pool.try_acquire() else {
+            self.frames_dropped += 1;
+            return Ok(SubmitOutcome::FrameDropped { seq });
+        };
+
+        let submitted_at = Instant::now();
+        pinned.set_seq(seq);
+        fill_iq(pinned.as_iq_f16_mut_slice());
+
+        let stream_idx = self.next_stream;
+        self.next_stream = (self.next_stream + 1) % self.streams.len();
+        let stream = &self.streams[stream_idx];
+        let ctx = &mut self.contexts[stream_idx];
+
+        let mut in_flight = pinned.submit_h2d(stream)?;
+        ctx.enqueue_slot(&mut in_flight, stream)?;
+        in_flight.enqueue_d2h(stream)?;
+
+        self.in_flight.push_back(InFlightEntry {
+            slot: in_flight,
+            submitted_at,
+            stream_idx,
+        });
+        self.frames_submitted += 1;
+
+        match retired {
+            Some(out) => Ok(SubmitOutcome::EnqueuedAndRetired(out)),
+            None => Ok(SubmitOutcome::Enqueued),
+        }
+    }
+
+    /// Open-loop real-time half-bandwidth FP16 slot submission (no blocking).
+    pub fn try_submit_open_loop_f16<F, C>(
+        &mut self,
+        seq: u64,
+        scheduled_arrival: Instant,
+        fill_iq: F,
+        on_complete: C,
+    ) -> Result<SubmitOutcome<'pool>, PipelineError>
+    where
+        F: FnOnce(&mut [F16]),
+        C: FnMut(CompletedOutput<'pool>),
+    {
+        self.drain_ready(on_complete)?;
+
+        if self.in_flight.len() >= self.streams.len() {
+            self.frames_dropped += 1;
+            return Ok(SubmitOutcome::FrameDropped { seq });
+        }
+
+        let Some(mut pinned) = self.pool.try_acquire() else {
+            self.frames_dropped += 1;
+            return Ok(SubmitOutcome::FrameDropped { seq });
+        };
+
+        pinned.set_seq(seq);
+        fill_iq(pinned.as_iq_f16_mut_slice());
 
         let stream_idx = self.next_stream;
         self.next_stream = (self.next_stream + 1) % self.streams.len();

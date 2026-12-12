@@ -21,7 +21,7 @@
 use core::marker::PhantomData;
 
 use crate::ffi::{CudaError, ExclusiveSlotLease};
-use crate::grid::OfdmGridShape;
+use crate::grid::{OfdmGridShape, SampleDtype, F16};
 use crate::pool::SlotPool;
 use crate::stream::CudaStream;
 
@@ -80,6 +80,7 @@ pub struct DeviceSlotBindings<'slot> {
     llr_addr: usize,
     llr_len: usize,
     shape: OfdmGridShape,
+    dtype: SampleDtype,
     _lifetime: PhantomData<&'slot mut ()>,
 }
 
@@ -90,7 +91,7 @@ impl<'slot> DeviceSlotBindings<'slot> {
         self.iq_addr
     }
 
-    /// Number of scalar `f32` elements in the input I/Q tensor.
+    /// Number of scalar elements in the input I/Q tensor.
     #[must_use]
     pub const fn iq_len(&self) -> usize {
         self.iq_len
@@ -102,7 +103,7 @@ impl<'slot> DeviceSlotBindings<'slot> {
         self.llr_addr
     }
 
-    /// Number of scalar `f32` elements in the output LLR tensor.
+    /// Number of scalar elements in the output LLR tensor.
     #[must_use]
     pub const fn llr_len(&self) -> usize {
         self.llr_len
@@ -112,6 +113,12 @@ impl<'slot> DeviceSlotBindings<'slot> {
     #[must_use]
     pub const fn shape(&self) -> OfdmGridShape {
         self.shape
+    }
+
+    /// Element precision (`F32` or `F16`) of both device buffers.
+    #[must_use]
+    pub const fn dtype(&self) -> SampleDtype {
+        self.dtype
     }
 }
 
@@ -169,6 +176,12 @@ impl<'pool, S: SlotState> RxSlotBuffer<'pool, S> {
     pub fn shape(&self) -> OfdmGridShape {
         self.inner_ref().pool.shape()
     }
+
+    /// Scalar element precision (`F32` or `F16`) for this slot.
+    #[must_use]
+    pub fn dtype(&self) -> SampleDtype {
+        self.inner_ref().pool.dtype()
+    }
 }
 
 impl<'pool> RxSlotBuffer<'pool, HostPinned> {
@@ -177,16 +190,28 @@ impl<'pool> RxSlotBuffer<'pool, HostPinned> {
         self.inner_mut().seq = seq;
     }
 
-    /// Immutable view of the page-locked host I/Q buffer.
+    /// Immutable view of the page-locked host FP32 I/Q buffer.
     #[must_use]
     pub fn as_iq_slice(&self) -> &[f32] {
-        self.inner_ref().lease.host_iq()
+        self.inner_ref().lease.host_iq_f32()
     }
 
-    /// Mutable view of the page-locked host I/Q buffer for baseband ingestion.
+    /// Mutable view of the page-locked host FP32 I/Q buffer for baseband ingestion.
     #[must_use]
     pub fn as_iq_mut_slice(&mut self) -> &mut [f32] {
-        self.inner_mut().lease.host_iq_mut()
+        self.inner_mut().lease.host_iq_f32_mut()
+    }
+
+    /// Immutable view of the page-locked host FP16 I/Q buffer.
+    #[must_use]
+    pub fn as_iq_f16_slice(&self) -> &[F16] {
+        self.inner_ref().lease.host_iq_f16()
+    }
+
+    /// Mutable view of the page-locked host FP16 I/Q buffer (half-bandwidth DMA).
+    #[must_use]
+    pub fn as_iq_f16_mut_slice(&mut self) -> &mut [F16] {
+        self.inner_mut().lease.host_iq_f16_mut()
     }
 
     /// Enqueue an asynchronous Host-to-Device (H2D) DMA transfer on `stream` and transition
@@ -211,6 +236,7 @@ impl<'pool> RxSlotBuffer<'pool, DeviceInFlight> {
     pub fn device_bindings(&mut self) -> DeviceSlotBindings<'_> {
         let inner = self.inner_mut();
         let shape = inner.pool.shape();
+        let dtype = inner.pool.dtype();
         let iq_addr = inner.lease.device_iq_addr();
         let iq_len = inner.lease.device_iq_len();
         let llr_addr = inner.lease.device_llr_addr();
@@ -221,6 +247,7 @@ impl<'pool> RxSlotBuffer<'pool, DeviceInFlight> {
             llr_addr,
             llr_len,
             shape,
+            dtype,
             _lifetime: PhantomData,
         }
     }
@@ -253,11 +280,18 @@ impl<'pool> RxSlotBuffer<'pool, DeviceInFlight> {
 }
 
 impl<'pool> RxSlotBuffer<'pool, Completed> {
-    /// Zero-copy read-only view of the demapped Log-Likelihood Ratios (LLRs)
+    /// Zero-copy read-only view of the demapped FP32 Log-Likelihood Ratios (LLRs)
     /// in page-locked host memory.
     #[must_use]
     pub fn as_llr_slice(&self) -> &[f32] {
-        self.inner_ref().lease.host_llr()
+        self.inner_ref().lease.host_llr_f32()
+    }
+
+    /// Zero-copy read-only view of the demapped FP16 Log-Likelihood Ratios (LLRs)
+    /// in page-locked host memory.
+    #[must_use]
+    pub fn as_llr_f16_slice(&self) -> &[F16] {
+        self.inner_ref().lease.host_llr_f16()
     }
 
     /// Transition directly back into [`PinnedSlot`] for immediate reuse without
