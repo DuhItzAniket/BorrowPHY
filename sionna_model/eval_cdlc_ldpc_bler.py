@@ -30,10 +30,11 @@ from export_neural_rx import build_keras_resnet, export_model_to_onnx
 def import_sionna_blocks():
     """Auto-detect Sionna 1.x (`sionna.phy`) vs Sionna 0.x (`sionna`) APIs cleanly."""
     try:
-        from sionna.phy.channel import OFDMChannel, PanelArray, subcarrier_frequencies
-        from sionna.phy.channel.tr38901 import CDL
+        from sionna.phy.channel import OFDMChannel, subcarrier_frequencies
+        from sionna.phy.channel.tr38901 import CDL, PanelArray
         from sionna.phy.fec.ldpc import LDPC5GDecoder, LDPC5GEncoder
         from sionna.phy.mapping import BinarySource, Demapper, Mapper
+        from sionna.phy.mimo import StreamManagement
         from sionna.phy.ofdm import (
             LMMSEEqualizer,
             LSChannelEstimator,
@@ -41,7 +42,6 @@ def import_sionna_blocks():
             ResourceGridDemapper,
             ResourceGridMapper,
         )
-        from sionna.phy.mimo import StreamManagement
         from sionna.phy.utils import ebnodb2no
         api = "sionna.phy (1.x)"
     except ImportError:
