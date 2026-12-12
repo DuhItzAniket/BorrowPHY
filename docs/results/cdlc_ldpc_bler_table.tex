@@ -1,0 +1,21 @@
+\begin{table}[t]
+\centering
+\caption{Real 3GPP TR~38.901 CDL-C high-mobility ($30\,\text{m/s}$, $3.5\,\text{GHz}$) + 5G NR LDPC ($R=0.5$, 200 blocks/point) coded BLER: Classical LS+LMMSE vs.\ Sionna FP32 DeepRx vs.\ BorrowPHY TensorRT~11.5 FP16.}
+\label{tab:cdlc-bler}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{rrrrrr}
+\toprule
+$E_b/N_0$ (dB) & LMMSE BLER & Sionna FP32 & \textbf{BorrowPHY FP16} & LLR MAE & Bit Agree \\
+\midrule
+0.0 & 1.0000 & 1.0000 & \textbf{1.0000} & 2.29e-03 & 99.957\% \\
+2.0 & 1.0000 & 1.0000 & \textbf{1.0000} & 2.69e-03 & 99.961\% \\
+4.0 & 1.0000 & 1.0000 & \textbf{1.0000} & 3.51e-03 & 99.959\% \\
+6.0 & 1.0000 & 0.1700 & \textbf{0.1700} & 5.18e-03 & 99.960\% \\
+8.0 & 0.3350 & 0.0450 & \textbf{0.0450} & 7.50e-03 & 99.959\% \\
+10.0 & 0.1200 & 0.0000 & \textbf{0.0000} & 9.67e-03 & 99.965\% \\
+12.0 & 0.0200 & 0.0000 & \textbf{0.0000} & 1.16e-02 & 99.968\% \\
+14.0 & 0.0150 & 0.0000 & \textbf{0.0000} & 1.23e-02 & 99.970\% \\
+16.0 & 0.0100 & 0.0000 & \textbf{0.0000} & 1.30e-02 & 99.974\% \\
+\bottomrule
+\end{tabular}}
+\end{table}

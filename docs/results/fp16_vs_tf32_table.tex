@@ -2,6 +2,7 @@
 \centering
 \caption{Strongly-typed FP16 Tensor Cores (\texttt{sm80\_xmma\_f16f16}) + half-bandwidth FP16 pinned DMA vs.\ TF32/FP32 on NVIDIA A100 (BorrowPHY Safe Rust vs.\ C++17).}
 \label{tab:fp16-vs-tf32}
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{lrrrrrrrrr}
 \toprule
 5G NR Profile ($S$) & \multicolumn{2}{c}{BorrowPHY TF32} & \multicolumn{2}{c}{BorrowPHY FP16} & \multicolumn{2}{c}{C++17 FP16} & FP16 vs.\ TF32 & Latency $\Delta$ \\
@@ -14,5 +15,5 @@
 273 RB / 100~MHz ($S=1$) & 646.8 & 1,542.7 & \textbf{732.6} & \textbf{1,364.1} & 729.5 & 1,370.1 & \textbf{+13.3\%} & -11.6\% \\
 273 RB / 100~MHz ($S=3$) & 819.4 & 3,663.3 & \textbf{823.2} & \textbf{3,639.1} & 822.8 & 3,641.2 & \textbf{+0.5\%} & -0.7\% \\
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{table*}

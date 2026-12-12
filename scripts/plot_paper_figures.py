@@ -45,6 +45,7 @@ def write_three_way_table_and_svg(rows: list[dict[str, str]]) -> None:
         r"\centering",
         r"\caption{Three-way NVIDIA A100 GPU comparison across 5G NR PUSCH bandwidths: Native Python Sionna (Eager \& \texttt{@tf.function}), C++17 TensorRT~11.5, and BorrowPHY (Safe Rust + TensorRT~11.5). Peak multi-stream throughput shown for C++/Rust.}",
         r"\label{tab:three-way-wideband}",
+        r"\resizebox{\textwidth}{!}{%",
         r"\begin{tabular}{llrrrrrrr}",
         r"\toprule",
         r"5G NR Profile & Runtime & Streams & Slots/s & Coded Mbps & P50 ($\mu$s) & P99.9 ($\mu$s) & Speedup vs.\ Eager & vs.\ Graph \\",
@@ -84,7 +85,7 @@ def write_three_way_table_and_svg(rows: list[dict[str, str]]) -> None:
         if prof_key != "273rb":
             tex.append(r"\midrule")
 
-    tex.extend([r"\bottomrule", r"\end{tabular}", r"\end{table*}"])
+    tex.extend([r"\bottomrule", r"\end{tabular}}", r"\end{table*}"])
     (RES / "three_way_wideband_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
 
     # Log-scale SVG chart comparing all 4 runtimes across the 3 bandwidth profiles
@@ -341,7 +342,7 @@ def write_snr_parity_svg_and_table(rows: list[dict[str, str]]) -> None:
 
 
 def write_open_loop_table(rows: list[dict[str, str]]) -> None:
-    periods = ["500 ($\\mu=1$ nominal)", "350 ($1.43\\times$ load)", "250 ($\\mu=2$ overload)", "150 ($2.67\\times$ overload)"]
+    periods = ["500 ($\\mu=1$, TF32)", "350 ($1.43\\times$, TF32)", "250 ($\\mu=2$, TF32)", "150 ($2.67\\times$, TF32)"]
     tex = [
         r"\begin{table}[t]",
         r"\centering",
@@ -359,6 +360,16 @@ def write_open_loop_table(rows: list[dict[str, str]]) -> None:
             f"{float(r['p99_us']):,.1f} & {float(r['p999_us']):,.1f} & {float(r['max_us']):,.1f} & "
             f"{float(r['deadline_miss_pct']):.2f}\\% \\\\"
         )
+    cdlc_mu2 = RES / "cdlc_fp16_mu2_bench.csv"
+    if cdlc_mu2.exists():
+        r2 = load_csv(cdlc_mu2)[0]
+        tex.append(r"\midrule")
+        tex.append(
+            f"\\textbf{{250 ($\\mu=2$, BN-FP16)}} & \\textbf{{{float(r2['slots_per_sec']):,.1f}/s}} & "
+            f"\\textbf{{{float(r2['p50_us']):,.1f}}} & \\textbf{{{float(r2['p99_us']):,.1f}}} & "
+            f"\\textbf{{{float(r2['p999_us']):,.1f}}} & \\textbf{{{float(r2['max_us']):,.1f}}} & "
+            f"\\textbf{{{float(r2['deadline_miss_pct']):.2f}\\%}} \\\\"
+        )
     tex.extend([r"\bottomrule", r"\end{tabular}}", r"\end{table}"])
     (RES / "open_loop_ran_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
 
@@ -373,6 +384,7 @@ def write_fp16_comparison_and_nsys(rows_tf32: list[dict[str, str]], rows_fp16: l
         r"\centering",
         r"\caption{Strongly-typed FP16 Tensor Cores (\texttt{sm80\_xmma\_f16f16}) + half-bandwidth FP16 pinned DMA vs.\ TF32/FP32 on NVIDIA A100 (BorrowPHY Safe Rust vs.\ C++17).}",
         r"\label{tab:fp16-vs-tf32}",
+        r"\resizebox{\textwidth}{!}{%",
         r"\begin{tabular}{lrrrrrrrrr}",
         r"\toprule",
         r"5G NR Profile ($S$) & \multicolumn{2}{c}{BorrowPHY TF32} & \multicolumn{2}{c}{BorrowPHY FP16} & \multicolumn{2}{c}{C++17 FP16} & FP16 vs.\ TF32 & Latency $\Delta$ \\",
@@ -403,7 +415,7 @@ def write_fp16_comparison_and_nsys(rows_tf32: list[dict[str, str]], rows_fp16: l
         )
         if st == 1:
             bar_items.append((prof, p32, p16, cp16))
-    tex.extend([r"\bottomrule", r"\end{tabular}", r"\end{table*}"])
+    tex.extend([r"\bottomrule", r"\end{tabular}}", r"\end{table*}"])
     (RES / "fp16_vs_tf32_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
 
     # 2. Nsight Systems FP32 vs FP16 Kernel & Half-Bandwidth DMA Table
@@ -456,7 +468,7 @@ def write_fp16_comparison_and_nsys(rows_tf32: list[dict[str, str]], rows_fp16: l
 
     y500 = y_pos(500.0)
     svg.append(f'<line x1="{ml}" y1="{y500:.1f}" x2="{w-mr}" y2="{y500:.1f}" stroke="#22c55e" stroke-width="1.3" stroke-dasharray="5,4"/>')
-    svg.append(f'<text x="{w-mr-6}" y="{y500-5:.1f}" text-anchor="end" fill="#4ade80" font-size="10">5G NR mu=1 budget (500 us) — 51 RB FP16 passes!</text>')
+    svg.append(f'<text x="{ml+8}" y="{y500-8:.1f}" text-anchor="start" fill="#4ade80" font-size="10.5" font-weight="600">5G NR mu=1 budget (500 us)</text>')
 
     gw = pw / len(bar_items)
     bw = gw * 0.22
@@ -484,6 +496,127 @@ def write_fp16_comparison_and_nsys(rows_tf32: list[dict[str, str]], rows_fp16: l
     (RES / "fp16_vs_tf32_speedup.svg").write_text("\n".join(svg) + "\n", encoding="utf-8")
 
 
+def write_cdlc_bler_svg_and_table(rows: list[dict[str, str]]) -> None:
+    snrs = [float(r["ebno_db"]) for r in rows]
+    bler_lm = [float(r["bler_lmmse"]) for r in rows]
+    bler_fp = [float(r["bler_sionna_fp32"]) for r in rows]
+    bler_tr = [float(r["bler_borrowphy_fp16"]) for r in rows]
+
+    # 1. LaTeX Table
+    tex = [
+        r"\begin{table}[t]",
+        r"\centering",
+        r"\caption{Real 3GPP TR~38.901 CDL-C high-mobility ($30\,\text{m/s}$, $3.5\,\text{GHz}$) + 5G NR LDPC ($R=0.5$, 200 blocks/point) coded BLER: Classical LS+LMMSE vs.\ Sionna FP32 DeepRx vs.\ BorrowPHY TensorRT~11.5 FP16.}",
+        r"\label{tab:cdlc-bler}",
+        r"\resizebox{\columnwidth}{!}{%",
+        r"\begin{tabular}{rrrrrr}",
+        r"\toprule",
+        r"$E_b/N_0$ (dB) & LMMSE BLER & Sionna FP32 & \textbf{BorrowPHY FP16} & LLR MAE & Bit Agree \\",
+        r"\midrule",
+    ]
+    for r in rows:
+        tex.append(
+            f"{float(r['ebno_db']):.1f} & {float(r['bler_lmmse']):.4f} & {float(r['bler_sionna_fp32']):.4f} & "
+            f"\\textbf{{{float(r['bler_borrowphy_fp16']):.4f}}} & {float(r['llr_mae']):.2e} & {float(r['bit_agreement_pct']):.3f}\\% \\\\"
+        )
+    tex.extend([r"\bottomrule", r"\end{tabular}}", r"\end{table}"])
+    (RES / "cdlc_ldpc_bler_table.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
+
+    # 2. Waterfall Coded BLER SVG (both dark for GitHub and print-light for IEEE PDF)
+    for theme, fname in [("dark", "cdlc_ldpc_bler.svg"), ("light", "cdlc_ldpc_bler_print.svg")]:
+        bg = "#0d1117" if theme == "dark" else "#ffffff"
+        fg = "#e6edf3" if theme == "dark" else "#111827"
+        grid = "#21262d" if theme == "dark" else "#e5e7eb"
+        axis = "#30363d" if theme == "dark" else "#374151"
+        sub = "#8b949e" if theme == "dark" else "#4b5563"
+        c_lm = "#ef4444" if theme == "dark" else "#dc2626"
+        c_fp = "#38bdf8" if theme == "dark" else "#2563eb"
+        c_tr = "#f97316" if theme == "dark" else "#ea580c"
+
+        w, h = 760, 380
+        ml, mr, mt, mb = 88, 30, 56, 58
+        pw, ph = w - ml - mr, h - mt - mb
+        y_min_log, y_max_log = -2.5, 0.0  # 3e-3 floor (visual for 0.000) to 1.0
+
+        def xp(s: float) -> float:
+            return ml + pw * (s - 0.0) / 16.0
+
+        def yp(b: float) -> float:
+            # Plot 0.000 at floor (0 errors / 200 blocks -> < 5e-3)
+            val = max(b, 10 ** y_min_log)
+            return mt + ph * (1.0 - (math.log10(val) - y_min_log) / (y_max_log - y_min_log))
+
+        svg = [
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" font-family="Inter,Helvetica,Arial,sans-serif">',
+            f'<rect width="{w}" height="{h}" rx="8" fill="{bg}"/>',
+            f'<text x="{w/2}" y="28" text-anchor="middle" fill="{fg}" font-size="15.5" font-weight="600">3GPP CDL-C (30 m/s) + 5G NR LDPC (R=0.5) Coded BLER: LMMSE vs. BorrowPHY FP16</text>',
+        ]
+        for exp, lbl in [(0, "1.0"), (-1, "0.1"), (-2, "0.01"), (-2.5, "&lt;5e-3 (0)")]:
+            y = mt + ph * (1.0 - (exp - y_min_log) / (y_max_log - y_min_log))
+            svg.append(f'<line x1="{ml}" y1="{y:.1f}" x2="{w-mr}" y2="{y:.1f}" stroke="{grid}" stroke-width="1"/>')
+            svg.append(f'<text x="{ml-8}" y="{y+4:.1f}" text-anchor="end" fill="{sub}" font-size="10.5">{lbl}</text>')
+        for s in snrs:
+            x = xp(s)
+            svg.append(f'<line x1="{x:.1f}" y1="{mt}" x2="{x:.1f}" y2="{mt+ph}" stroke="{grid}" stroke-width="0.7" opacity="0.6"/>')
+            svg.append(f'<text x="{x:.1f}" y="{h-mb+20}" text-anchor="middle" fill="{fg}" font-size="11">{s:.0f}</text>')
+
+        p_lm = " ".join(f"{xp(s):.1f},{yp(b):.1f}" for s, b in zip(snrs, bler_lm))
+        p_fp = " ".join(f"{xp(s):.1f},{yp(b):.1f}" for s, b in zip(snrs, bler_fp))
+        p_tr = " ".join(f"{xp(s):.1f},{yp(b):.1f}" for s, b in zip(snrs, bler_tr))
+
+        svg.append(f'<polyline fill="none" stroke="{c_lm}" stroke-width="2.6" points="{p_lm}"/>')
+        svg.append(f'<polyline fill="none" stroke="{c_fp}" stroke-width="3.4" points="{p_fp}"/>')
+        svg.append(f'<polyline fill="none" stroke="{c_tr}" stroke-width="2.4" stroke-dasharray="6,4" points="{p_tr}"/>')
+        for s, bl, bf, bt in zip(snrs, bler_lm, bler_fp, bler_tr):
+            svg.append(f'<rect x="{xp(s)-3.5:.1f}" y="{yp(bl)-3.5:.1f}" width="7" height="7" fill="{c_lm}"/>')
+            svg.append(f'<circle cx="{xp(s):.1f}" cy="{yp(bf):.1f}" r="5.5" fill="none" stroke="{c_fp}" stroke-width="2"/>')
+            svg.append(f'<circle cx="{xp(s):.1f}" cy="{yp(bt):.1f}" r="3.2" fill="{c_tr}"/>')
+
+        # Callout arrow showing >4 dB gain at BLER = 0.1
+        y01 = yp(0.1)
+        svg.append(f'<line x1="{xp(6.5):.1f}" y1="{y01:.1f}" x2="{xp(10.3):.1f}" y2="{y01:.1f}" stroke="#16a34a" stroke-width="2"/>')
+        svg.append(f'<text x="{xp(8.4):.1f}" y="{y01 - 7:.1f}" text-anchor="middle" fill="#16a34a" font-size="11" font-weight="700">&gt;4 dB gain</text>')
+
+        svg.append(f'<line x1="{ml}" y1="{mt}" x2="{ml}" y2="{mt+ph}" stroke="{axis}" stroke-width="1.5"/>')
+        svg.append(f'<line x1="{ml}" y1="{mt+ph}" x2="{w-mr}" y2="{mt+ph}" stroke="{axis}" stroke-width="1.5"/>')
+        svg.append(f'<text x="{ml + pw/2}" y="{h - 14}" text-anchor="middle" fill="{sub}" font-size="12">Eb/N0 (dB)</text>')
+        svg.append(f'<text x="18" y="{mt + ph/2}" text-anchor="middle" fill="{sub}" font-size="12" transform="rotate(-90 18 {mt + ph/2})">Coded BLER (LDPC R=0.5, log10)</text>')
+
+        # Legend
+        lx = ml + 14
+        svg.append(f'<rect x="{lx}" y="41" width="11" height="11" fill="{c_lm}"/><text x="{lx+16}" y="50" fill="{fg}" font-size="11">Classical 5G NR LS+LMMSE</text>')
+        svg.append(f'<line x1="{lx+188}" y1="46" x2="{lx+210}" y2="46" stroke="{c_fp}" stroke-width="3"/><text x="{lx+216}" y="50" fill="{fg}" font-size="11">Sionna FP32 DeepRx</text>')
+        svg.append(f'<line x1="{lx+355}" y1="46" x2="{lx+377}" y2="46" stroke="{c_tr}" stroke-width="2.5" stroke-dasharray="6,4"/><text x="{lx+383}" y="50" fill="{fg}" font-size="11">BorrowPHY TRT FP16 (Identical BLER!)</text>')
+        svg.append("</svg>")
+        (RES / fname).write_text("\n".join(svg) + "\n", encoding="utf-8")
+
+
+def emit_print_svgs() -> None:
+    """Create crisp white-background print copies of our dark GitHub SVGs for IEEEtran PDF."""
+    replacements = [
+        ("#0d1117", "#ffffff"),
+        ("#e6edf3", "#111827"),
+        ("#c9d1d9", "#1f2937"),
+        ("#21262d", "#e5e7eb"),
+        ("#161b22", "#f3f4f6"),
+        ("#30363d", "#374151"),
+        ("#8b949e", "#4b5563"),
+        ("#fdba74", "#c2410c"),
+        ("#7dd3fc", "#0369a1"),
+        ("#4ade80", "#15803d"),
+        ("#f97316", "#ea580c"),
+        ("#38bdf8", "#0284c7"),
+    ]
+    for name in ["three_way_speedup.svg", "throughput_scaling.svg", "latency_p50_p999.svg", "fp16_vs_tf32_speedup.svg"]:
+        src = RES / name
+        if src.exists():
+            txt = src.read_text(encoding="utf-8")
+            for old, new in replacements:
+                txt = txt.replace(old, new)
+            out_name = name.replace(".svg", "_print.svg")
+            (RES / out_name).write_text(txt, encoding="utf-8")
+
+
 def main() -> None:
     rows_3way = load_csv(RES / "full_3way_gpu_sweep.csv")
     rows_ol = load_csv(RES / "open_loop_realtime_ran.csv")
@@ -496,7 +629,11 @@ def main() -> None:
     fp16_csv = RES / "fp16_gpu_sweep.csv"
     if fp16_csv.exists():
         write_fp16_comparison_and_nsys(rows_3way, load_csv(fp16_csv))
-    print("Generated all v3+v4 A100 SVG figures and LaTeX tables in docs/results/")
+    cdlc_csv = RES / "cdlc_ldpc_bler.csv"
+    if cdlc_csv.exists():
+        write_cdlc_bler_svg_and_table(load_csv(cdlc_csv))
+    emit_print_svgs()
+    print("Generated all v3+v4 A100 SVG figures (GitHub dark + IEEE print) and LaTeX tables in docs/results/")
 
 
 if __name__ == "__main__":

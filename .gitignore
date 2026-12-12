@@ -14,4 +14,12 @@ venv/
 crates/borrow-phy-core/cpp_baseline/baseline_rx_mock
 crates/borrow-phy-core/cpp_baseline/baseline_rx_cuda
 crates/borrow-phy-core/cpp_baseline/bug_injection
-
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.toc
+paper/*.fls
+paper/*.fdb_latexmk
+paper/main.pdf
