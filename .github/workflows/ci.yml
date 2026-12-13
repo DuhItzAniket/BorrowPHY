@@ -35,6 +35,8 @@ jobs:
             --parity-dir sionna_model/test_vectors
           cargo run --release -p borrow-phy-bench -- \
             --streams 3 --slots 500 --numerology 2 --open-loop-us 250
+          cargo run --release -p borrow-phy-bench -- \
+            --streams 3 --slots 500 --numerology 2 --dtype f16 --open-loop-us 250
 
       - name: Build and run C++17 reference baseline & bug-injection suite
         run: |

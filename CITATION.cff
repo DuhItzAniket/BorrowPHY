@@ -1,6 +1,6 @@
 cff-version: 1.2.0
-title: "BorrowPHY: Memory-Safe, Zero-Copy Rust Runtime for NVIDIA Sionna Neural Receivers"
-message: "If you use BorrowPHY in your research, please cite it using the metadata below."
+title: "BorrowPHY: Memory-Safe, Zero-Copy Rust Runtime for NVIDIA Sionna 6G Neural Receivers via TensorRT"
+message: "If you use BorrowPHY in your work, please cite it using the metadata below."
 type: software
 authors:
   - family-names: Kumar
@@ -8,14 +8,17 @@ authors:
 repository-code: "https://github.com/DuhItzAniket/BorrowPHY"
 license: Apache-2.0
 keywords:
+  - 5G NR
   - 6G
   - AI-RAN
   - Rust
+  - Typestate
   - CUDA
   - TensorRT
   - NVIDIA Sionna
   - Neural Receiver
-  - Zero-Copy
+  - Zero-Copy DMA
   - Memory Safety
-version: "0.1.0-phase1"
-date-released: "2026-12-10"
+  - LDPC
+version: "2.0.0"
+date-released: "2026-12-13"
