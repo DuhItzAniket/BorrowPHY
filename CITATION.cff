@@ -20,5 +20,6 @@ keywords:
   - Zero-Copy DMA
   - Memory Safety
   - LDPC
-version: "2.0.0"
+  - TESSERON
+version: "2.1.0"
 date-released: "2026-12-13"

@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 650" width="1280" height="650" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#76B900"/>
+    </marker>
+    <marker id="arrC" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0284C7"/>
+    </marker>
+    <marker id="arrO" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#EA580C"/>
+    </marker>
+    <marker id="arrP" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#7C3AED"/>
+    </marker>
+  </defs>
+
+  <!-- Crisp Light Engineering Canvas with Dark NVIDIA Header -->
+  <rect width="1280" height="650" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <!-- Top Dark Header Bar -->
+  <path d="M 0 14 Q 0 0 14 0 L 1266 0 Q 1280 0 1280 14 L 1280 54 L 0 54 Z" fill="#0A0E14"/>
+  <rect x="0" y="52" width="1280" height="4" fill="#76B900"/>
+  <text x="24" y="34" font-size="16" font-weight="800" letter-spacing="0.8">
+    <tspan fill="#FFFFFF">BORROWPHY ARCHITECTURE — </tspan>
+    <tspan fill="#76B900">ZERO-COPY TYPESTATE NEURAL RECEIVER PIPELINE</tspan>
+  </text>
+  <text x="1256" y="34" text-anchor="end" fill="#94A3B8" font-size="12.5" font-weight="600" font-family="'JetBrains Mono', monospace">A100 + TRT 11.5 · 128.1 µs P50 (&lt; 250 µs µ=2)</text>
+
+  <!-- ==================== 1. LEFT CARD: OFFLINE SIONNA -> TENSORRT 11 ==================== -->
+  <g transform="translate(24, 78)">
+    <rect width="262" height="312" rx="10" fill="#FFFFFF" stroke="#334155" stroke-width="1.6"/>
+    <path d="M 0 10 Q 0 0 10 0 L 252 0 Q 262 0 262 10 L 262 34 L 0 34 Z" fill="#1E293B"/>
+    <text x="131" y="22" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700" letter-spacing="0.6">1. OFFLINE SIONNA → TRT 11</text>
+
+    <text x="131" y="56" text-anchor="middle" fill="#0F172A" font-size="12.5" font-weight="700" font-family="'JetBrains Mono', monospace">sionna_model/</text>
+    <text x="131" y="76" text-anchor="middle" fill="#475569" font-size="11.5">5G NR PUSCH DeepRx ResNet-2D</text>
+    <text x="131" y="94" text-anchor="middle" fill="#475569" font-size="11">[Re(Y), Im(Y), Re(H_raw), Im(H_raw)]</text>
+
+    <rect x="16" y="110" width="230" height="72" rx="7" fill="#F0FDF4" stroke="#76B900" stroke-width="1.2"/>
+    <text x="131" y="130" text-anchor="middle" fill="#3F6212" font-size="11.5" font-weight="700">3GPP TR 38.901 CDL-C (30 m/s)</text>
+    <text x="131" y="148" text-anchor="middle" fill="#1E293B" font-size="10.5">BatchNorm2d Folded into Conv2D</text>
+    <text x="131" y="166" text-anchor="middle" fill="#15803D" font-size="10.5" font-weight="700">&gt; 4 dB Coded LDPC BLER Gain</text>
+
+    <rect x="16" y="196" width="230" height="62" rx="7" fill="#F1F5F9" stroke="#64748B" stroke-width="1.1"/>
+    <text x="131" y="216" text-anchor="middle" fill="#0F172A" font-size="11" font-weight="700" font-family="'JetBrains Mono', monospace">trtexec --stronglyTyped</text>
+    <text x="131" y="234" text-anchor="middle" fill="#475569" font-size="10.5">FP16 ONNX → .engine Plan</text>
+    <text x="131" y="249" text-anchor="middle" fill="#475569" font-size="10">6 RB · 51 RB (20M) · 273 RB (100M)</text>
+
+    <text x="131" y="282" text-anchor="middle" fill="#334155" font-size="10.5" font-weight="600">Ground-Truth Parity Vectors</text>
+    <text x="131" y="298" text-anchor="middle" fill="#64748B" font-size="10" font-family="'JetBrains Mono', monospace">iq_input.bin · llr_expected.bin</text>
+  </g>
+
+  <!-- ==================== 2. TOP CENTER: ZEPH-IQ (NVIDIA GREEN) ==================== -->
+  <g transform="translate(324, 78)">
+    <rect width="618" height="162" rx="10" fill="#FFFFFF" stroke="#4D7C0F" stroke-width="1.8"/>
+    <path d="M 0 10 Q 0 0 10 0 L 608 0 Q 618 0 618 10 L 618 34 L 0 34 Z" fill="#3F6212"/>
+    <text x="309" y="22" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="700" letter-spacing="0.6">2. ZEPH-IQ — AFFINE TYPESTATE DMA ENGINE (crates/zeph-iq · 92 unsafe LOC)</text>
+
+    <!-- 3 State Boxes inside ZephIQ -->
+    <rect x="16" y="48" width="176" height="62" rx="7" fill="#FFF7ED" stroke="#EA580C" stroke-width="1.3"/>
+    <text x="104" y="67" text-anchor="middle" fill="#9A3412" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">PinnedSlot&lt;'p&gt;</text>
+    <text x="104" y="83" text-anchor="middle" fill="#475569" font-size="10">HostPinned (cudaHostAlloc)</text>
+    <text x="104" y="99" text-anchor="middle" fill="#C2410C" font-size="9.5" font-family="'JetBrains Mono', monospace">as_iq_f16_mut_slice()</text>
+
+    <rect x="221" y="48" width="176" height="62" rx="7" fill="#F0FDF4" stroke="#76B900" stroke-width="1.5"/>
+    <text x="309" y="67" text-anchor="middle" fill="#365314" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">InFlightSlot&lt;'p&gt;</text>
+    <text x="309" y="83" text-anchor="middle" fill="#1E293B" font-size="10">DeviceInFlight · Host Forbidden</text>
+    <text x="309" y="99" text-anchor="middle" fill="#4D7C0F" font-size="9.5" font-weight="700">1.60 µs H2D · 2.24 µs D2H</text>
+
+    <rect x="426" y="48" width="176" height="62" rx="7" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.3"/>
+    <text x="514" y="67" text-anchor="middle" fill="#5B21B6" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">CompletedSlot&lt;'p&gt;</text>
+    <text x="514" y="83" text-anchor="middle" fill="#475569" font-size="10">CudaEvent Synchronized</text>
+    <text x="514" y="99" text-anchor="middle" fill="#6D28D9" font-size="9.5" font-family="'JetBrains Mono', monospace">Zero-Copy &amp;[F16/f32] LLRs</text>
+
+    <!-- Arrows between states -->
+    <line x1="192" y1="79" x2="217" y2="79" stroke="#76B900" stroke-width="1.8" marker-end="url(#arrG)"/>
+    <line x1="397" y1="79" x2="422" y2="79" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#arrP)"/>
+
+    <!-- Bottom bar inside ZephIQ -->
+    <rect x="16" y="122" width="586" height="28" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+    <text x="309" y="140" text-anchor="middle" fill="#0F172A" font-size="9.8" font-weight="600">Lock-Free #[repr(align(64))] SpscIndexRing · Zero Allocs · 4 CI compile_fail Proofs · Defensive Drop Sync</text>
+  </g>
+
+  <!-- ==================== 3. CENTER DARK HUB: BORROW-PHY-CORE ==================== -->
+  <g transform="translate(324, 272)">
+    <rect width="618" height="126" rx="11" fill="#0B1320" stroke="#00D4FF" stroke-width="2"/>
+    <text x="309" y="25" text-anchor="middle" fill="#38BDF8" font-size="13" font-weight="800" letter-spacing="0.8">3. BORROW-PHY-CORE — #![forbid(unsafe_code)] ORCHESTRATOR (0 unsafe LOC)</text>
+
+    <rect x="18" y="38" width="282" height="74" rx="7" fill="#111C2E" stroke="#76B900" stroke-width="1.3"/>
+    <text x="159" y="57" text-anchor="middle" fill="#A3E635" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">TripleBufferedPipeline&lt;'p, 'e&gt;</text>
+    <text x="159" y="75" text-anchor="middle" fill="#E2E8F0" font-size="10.5">Closed-Loop Saturation &amp; Open-Loop RAN</text>
+    <text x="159" y="92" text-anchor="middle" fill="#94A3B8" font-size="10">1/2/3/4/8 Non-Blocking CUDA Streams</text>
+    <text x="159" y="105" text-anchor="middle" fill="#76B900" font-size="9.5" font-family="'JetBrains Mono', monospace">cudaEventQuery Non-Blocking Harvest</text>
+
+    <rect x="318" y="38" width="282" height="74" rx="7" fill="#111C2E" stroke="#F97316" stroke-width="1.3"/>
+    <text x="459" y="57" text-anchor="middle" fill="#FDBA74" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">Parity &amp; Real-Time Telemetry</text>
+    <text x="459" y="75" text-anchor="middle" fill="#E2E8F0" font-size="10.5">Scheduled-Arrival Open-Loop Accounting</text>
+    <text x="459" y="92" text-anchor="middle" fill="#94A3B8" font-size="10">LLR MAE · RMSE · Bit Agreement · Drops</text>
+    <text x="459" y="105" text-anchor="middle" fill="#FDBA74" font-size="9.5" font-family="'JetBrains Mono', monospace">Zero Coordinated Omission</text>
+  </g>
+
+  <!-- ==================== 4. BOTTOM CENTER: CLASP-RX (CYAN) ==================== -->
+  <g transform="translate(324, 434)">
+    <rect width="618" height="190" rx="10" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.8"/>
+    <path d="M 0 10 Q 0 0 10 0 L 608 0 Q 618 0 618 10 L 618 34 L 0 34 Z" fill="#0369A1"/>
+    <text x="309" y="22" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="700" letter-spacing="0.6">4. CLASP-RX — RAII TENSORRT 10/11 EXECUTION CORE (crates/clasp-rx · 30 unsafe LOC)</text>
+
+    <rect x="16" y="48" width="284" height="82" rx="7" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.2"/>
+    <text x="158" y="68" text-anchor="middle" fill="#0369A1" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">NeuralRxEngine + EngineSchema</text>
+    <text x="158" y="86" text-anchor="middle" fill="#1E293B" font-size="10.5">Load-Time Schema Check: Name, Rank,</text>
+    <text x="158" y="101" text-anchor="middle" fill="#1E293B" font-size="10.5">Dims, Direction &amp; Dtype (F32 / F16)</text>
+    <text x="158" y="119" text-anchor="middle" fill="#0284C7" font-size="10" font-weight="700">140-LOC C++17 Shim · 6 C-ABI Calls</text>
+
+    <rect x="318" y="48" width="284" height="82" rx="7" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.2"/>
+    <text x="460" y="68" text-anchor="middle" fill="#0369A1" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">ExecutionContext&lt;'engine&gt;</text>
+    <text x="460" y="86" text-anchor="middle" fill="#1E293B" font-size="10.5">Zero-Copy DeviceSlotBindings&lt;'slot&gt;</text>
+    <text x="460" y="101" text-anchor="middle" fill="#1E293B" font-size="10.5">setTensorAddress + enqueueV3(stream)</text>
+    <text x="460" y="119" text-anchor="middle" fill="#15803D" font-size="10" font-weight="700">sm80_xmma_f16f16: 7.39 µs (1.55× faster)</text>
+
+    <rect x="16" y="142" width="586" height="34" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>
+    <text x="309" y="163" text-anchor="middle" fill="#0F172A" font-size="9.6" font-weight="600">Engine Lifetime Proof (E0505 compile_fail) · Dual Backends: --features mock-gpu (CPU CI) | --features cuda-trt (GPU)</text>
+  </g>
+
+  <!-- ==================== 5. BOTTOM LEFT: AUDIT & C++17 SAFETY HARNESS ==================== -->
+  <g transform="translate(24, 424)">
+    <rect width="262" height="200" rx="10" fill="#FFFFFF" stroke="#EA580C" stroke-width="1.6"/>
+    <path d="M 0 10 Q 0 0 10 0 L 252 0 Q 262 0 262 10 L 262 34 L 0 34 Z" fill="#C2410C"/>
+    <text x="131" y="22" text-anchor="middle" fill="#FFFFFF" font-size="11.5" font-weight="700" letter-spacing="0.5">VERIFICATION &amp; C++17 BASELINE</text>
+
+    <text x="131" y="57" text-anchor="middle" fill="#0F172A" font-size="11.5" font-weight="700">Automated Unsafe TCB Auditor</text>
+    <text x="131" y="75" text-anchor="middle" fill="#475569" font-size="10.5">128 / 2,906 LOC (4.40%) · 100% Documented</text>
+
+    <rect x="14" y="88" width="234" height="50" rx="6" fill="#FFF7ED" stroke="#FB923C" stroke-width="1"/>
+    <text x="131" y="107" text-anchor="middle" fill="#9A3412" font-size="10.5" font-weight="700">5/5 Bugs Rejected at Compile Time</text>
+    <text x="131" y="125" text-anchor="middle" fill="#475569" font-size="10">vs. C++17 ASan 2.79× / TSan 9.17× slower</text>
+
+    <text x="131" y="159" text-anchor="middle" fill="#0F172A" font-size="11" font-weight="700">borrow-phy-bench + NVTX</text>
+    <text x="131" y="177" text-anchor="middle" fill="#475569" font-size="10">Exact P50 / P99 / P99.9 / Jitter / Drops</text>
+    <text x="131" y="191" text-anchor="middle" fill="#64748B" font-size="9.5" font-family="'JetBrains Mono', monospace">1.88% Total DMA Share (nsys)</text>
+  </g>
+
+  <!-- ==================== 6. RIGHT CARD: TESSERON 6G ECOSYSTEM LINEAGE ==================== -->
+  <g transform="translate(978, 78)">
+    <rect width="278" height="546" rx="10" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.8"/>
+    <path d="M 0 10 Q 0 0 10 0 L 268 0 Q 278 0 278 10 L 278 34 L 0 34 Z" fill="#5B21B6"/>
+    <text x="139" y="22" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700" letter-spacing="0.6">5. TESSERON 6G AI-RAN STACK</text>
+
+    <text x="139" y="58" text-anchor="middle" fill="#0F172A" font-size="12" font-weight="800">Unified Sub-250 µs Closed Loop</text>
+    <text x="139" y="75" text-anchor="middle" fill="#475569" font-size="10.5">184.82 µs P50 · 28 GHz FR2 · 0 Allocs</text>
+
+    <!-- Lineage 1: BorrowPHY -> Kymara -->
+    <rect x="14" y="92" width="250" height="82" rx="7" fill="#F0FDF4" stroke="#76B900" stroke-width="1.6"/>
+    <text x="139" y="112" text-anchor="middle" fill="#3F6212" font-size="11.5" font-weight="800">BorrowPHY  →  Kymara (L1 PHY)</text>
+    <text x="139" y="130" text-anchor="middle" fill="#1E293B" font-size="10.5">Affine DMA + CUDA-Graph TRT FP16</text>
+    <text x="139" y="146" text-anchor="middle" fill="#1E293B" font-size="10">LoS ↔ NLoS-DeepRx + RBIR + HARQ-IR</text>
+    <text x="139" y="164" text-anchor="middle" fill="#15803D" font-size="10" font-weight="700" font-family="'JetBrains Mono', monospace">164.46 µs P50 · 5 compile_fail proofs</text>
+
+    <!-- Lineage 2: GlintSDF -> Kovara -->
+    <rect x="14" y="188" width="250" height="76" rx="7" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.3"/>
+    <text x="139" y="208" text-anchor="middle" fill="#0369A1" font-size="11.5" font-weight="800">GlintSDF  →  Kovara (ISAC)</text>
+    <text x="139" y="226" text-anchor="middle" fill="#1E293B" font-size="10.5">Wait-Free 3D Range-Doppler + CFAR</text>
+    <text x="139" y="242" text-anchor="middle" fill="#475569" font-size="10">Fresnel Time-to-Blockage Predictor</text>
+    <text x="139" y="256" text-anchor="middle" fill="#0284C7" font-size="9.5" font-family="'JetBrains Mono', monospace">0.28 µs Ingress Tap · #![forbid(unsafe)]</text>
+
+    <!-- Lineage 3: Ferricage -> Apsidal -->
+    <rect x="14" y="278" width="250" height="76" rx="7" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.3"/>
+    <text x="139" y="298" text-anchor="middle" fill="#5B21B6" font-size="11.5" font-weight="800">Ferricage  →  Apsidal (DU dApps)</text>
+    <text x="139" y="316" text-anchor="middle" fill="#1E293B" font-size="10.5">Wasmtime 27 AOT SIMD128 Sandbox</text>
+    <text x="139" y="332" text-anchor="middle" fill="#475569" font-size="10">Sub-µs Joint PHY/Beam/TBS Reflex Grant</text>
+    <text x="139" y="346" text-anchor="middle" fill="#7C3AED" font-size="9.5" font-family="'JetBrains Mono', monospace">0.85 µs P50 · 174 ns Fault Swap</text>
+
+    <!-- Lineage 4: PithRoute -> Oktara -->
+    <rect x="14" y="368" width="250" height="76" rx="7" fill="#FFF7ED" stroke="#EA580C" stroke-width="1.3"/>
+    <text x="139" y="388" text-anchor="middle" fill="#9A3412" font-size="11.5" font-weight="800">PithRoute  →  Oktara (UPF)</text>
+    <text x="139" y="406" text-anchor="middle" fill="#1E293B" font-size="10.5">TBS-Atomic Semantic Tensor Pruner</text>
+    <text x="139" y="422" text-anchor="middle" fill="#475569" font-size="10">BatchNorm Compensator + QUIC RFC 9221</text>
+    <text x="139" y="436" text-anchor="middle" fill="#C2410C" font-size="9.5" font-family="'JetBrains Mono', monospace">19.25 µs P50 · 0.44 ms Delivery P99</text>
+
+    <!-- Substrate + Twin: Zevrik & Collima -->
+    <rect x="14" y="458" width="250" height="72" rx="7" fill="#0F172A" stroke="#76B900" stroke-width="1.3"/>
+    <text x="139" y="478" text-anchor="middle" fill="#A3E635" font-size="11" font-weight="700">Zevrik Fabric + Collima RT Twin</text>
+    <text x="139" y="495" text-anchor="middle" fill="#E2E8F0" font-size="10">64B Atomic Seqlock · Aerial E3 v1.1.0</text>
+    <text x="139" y="511" text-anchor="middle" fill="#94A3B8" font-size="10">Sionna RT 2.2.1 · 0-Drop RCU Hot-Swap</text>
+    <text x="139" y="524" text-anchor="middle" fill="#38BDF8" font-size="9.5" font-family="'JetBrains Mono', monospace">github.com/DuhItzAniket/TESSERON</text>
+  </g>
+
+  <!-- ==================== INTER-BLOCK ARROWS ==================== -->
+  <!-- Sionna -> ClaspRX (.engine deserialize, lane x=299) -->
+  <path d="M 286 228 L 299 228 L 299 522 L 319 522" fill="none" stroke="#0284C7" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arrC)"/>
+
+  <!-- ZephIQ <-> Core -->
+  <line x1="520" y1="240" x2="520" y2="267" stroke="#76B900" stroke-width="2" marker-end="url(#arrG)"/>
+  <line x1="746" y1="272" x2="746" y2="245" stroke="#76B900" stroke-width="2" marker-end="url(#arrG)"/>
+
+  <!-- Core <-> ClaspRX -->
+  <line x1="520" y1="398" x2="520" y2="429" stroke="#0284C7" stroke-width="2" marker-end="url(#arrC)"/>
+  <line x1="746" y1="434" x2="746" y2="403" stroke="#0284C7" stroke-width="2" marker-end="url(#arrC)"/>
+
+  <!-- Core -> TESSERON -->
+  <line x1="942" y1="335" x2="973" y2="335" stroke="#7C3AED" stroke-width="2.2" marker-end="url(#arrP)"/>
+
+  <!-- Core -> Verification (lane x=311, separated from blue dashed) -->
+  <path d="M 324 352 L 311 352 L 311 495 L 291 495" fill="none" stroke="#EA580C" stroke-width="1.8" marker-end="url(#arrO)"/>
+</svg>
