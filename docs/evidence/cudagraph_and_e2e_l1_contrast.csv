@@ -1,0 +1,4 @@
+runtime,backend,profile,streams,slots,numerology,slots_per_sec,mbps,min_us,mean_us,p50_us,p90_us,p99_us,p999_us,max_us,jitter_us,deadline_miss_pct,drop_rate_pct
+rust,cuda-trt-f16,compact,3,3000,2,4000.64,16.13,120.736,129.747,128.442,136.707,143.591,168.703,253.695,40.261,0.0333,0.0000
+rust,cuda-trt-f16-graph,compact,3,3000,2,4000.85,16.13,87.177,92.612,92.486,93.498,96.654,101.656,102.789,9.170,0.0000,0.0000
+rust,cuda-trt-f16-graph,compact,3,3000,2,4000.47,16.13,91.383,104.706,105.697,111.557,116.374,124.453,127.537,18.756,0.0000,0.0000

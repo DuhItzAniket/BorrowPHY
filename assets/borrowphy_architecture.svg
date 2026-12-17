@@ -24,7 +24,7 @@
     <tspan fill="#FFFFFF">BORROWPHY ARCHITECTURE — </tspan>
     <tspan fill="#76B900">ZERO-COPY TYPESTATE NEURAL RECEIVER PIPELINE</tspan>
   </text>
-  <text x="1256" y="34" text-anchor="end" fill="#94A3B8" font-size="12.5" font-weight="600" font-family="'JetBrains Mono', monospace">A100 + TRT 11.5 · 128.1 µs P50 (&lt; 250 µs µ=2)</text>
+  <text x="1256" y="34" text-anchor="end" fill="#94A3B8" font-size="12" font-weight="600" font-family="'JetBrains Mono', monospace">A100 + TRT 11.5 · 92.5 µs CUDA-Graph P50 (&lt; 250 µs µ=2)</text>
 
   <!-- ==================== 1. LEFT CARD: OFFLINE SIONNA -> TENSORRT 11 ==================== -->
   <g transform="translate(24, 78)">

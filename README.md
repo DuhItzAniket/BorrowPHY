@@ -42,17 +42,17 @@ Neural receivers trained in **NVIDIA Sionna** jointly replace classical channel 
 
 ---
 
-## Key Results at a Glance (NVIDIA A100 + TensorRT 11.5)
+## Key Results at a Glance (NVIDIA A100-SXM4-40GB · CUDA 13.0 · TensorRT 11.5)
 
 | Metric | Verified Result |
 |---|---|
-| **Speedup over Python Sionna** | **39.9×–201.7×** over Eager · **3.74×–11.42×** over `@tf.function` Graph (6 RB / 20 MHz / 100 MHz) |
+| **5G NR $\mu=2$ (`250 µs`) Captured CUDA Graph** | **`92.5 µs` P50 · `101.7 µs` P99.9 · `102.8 µs` Max < `250 µs`** · **`9.17 µs` jitter** (**4.39× tighter**) · **0.000% misses/drops** |
+| **Full Safe 5G NR L1 (`eCPRI BFP9 + Graph + HARQ + LDPC`)** | **`105.7 µs` P50 · `124.5 µs` P99.9 · `127.5 µs` Max < `250 µs`** · **0.000% misses/drops** · **0 heap allocations** |
+| **Speedup over Python Sionna & Classical GPU LMMSE** | **39.9×–201.7×** over Sionna Eager · **3.74×–11.42×** over `@tf.function` · **32.0× faster** than Sionna GPU LMMSE (`2,960.6 µs`) |
 | **Rust vs. C++17 Performance Parity** | Matches or beats C++17 TensorRT across all bandwidths (**226.54 Mbps** on 100 MHz; **39.4%** lower 1-stream jitter) |
-| **5G NR $\mu=2$ (`250 µs`) Real-Time Open-Loop** | **`128.1 µs` P50 · `154.3 µs` P99.9 · `183.5 µs` Max < `250 µs`** · **0.000% misses & drops** (`4,000.7 slots/s`) |
-| **3GPP CDL-C (`30 m/s`) + 5G NR LDPC Coded BLER** | **`> 4 dB` coding gain** over classical LS+LMMSE · **100.00% identical coded BLER** to Sionna FP32 (`99.96%` LLR agreement) |
-| **Nsight Systems Half-Bandwidth FP16 DMA** | **`1.60 µs` H2D** (1.94× faster) & **`2.24 µs` D2H** median (**1.88%** of GPU time) · `sm80_xmma_f16f16` **1.55×** faster |
-| **End-to-End L1 Heap Allocations** | **0 heap allocations** across 200 steady-state slots (`eCPRI BFP9 → FP16 CUDA-Graph → HARQ-IR → QC-LDPC → CRC-24A`) |
-| **Safety, Miri & Supply-Chain Security** | **5/5 compile-time bug proofs** · **164 unsafe LOC (`3.84%`)** · **0 external CVEs** · **0 Miri UB** · Hardened C++17 FFI |
+| **4-RX MIMO + $N_0$ Zero-Shot OOD (`140,000` LDPC Blocks)** | **89.6× lower BLER** on OOD `50 m/s` (`180 km/h`) at 4 dB (`25.1% → 0.28%`); `0.000%` BLER on OOD CDL-A/D (`5,000` blks/pt, 95% Wilson CI) |
+| **Nsight Systems (`nsys 2025.3`) Hardware Proof** | **`8,045 → 400`** driver launch calls (**20.1× fewer**) · **`1.60 µs` H2D** (1.94× faster) · `sm80_xmma_f16f16` **1.55×** faster |
+| **Safety, Miri & Supply-Chain Security** | **5/5 compile-time bug proofs** · **164 unsafe LOC (`3.84%`)** · **0 external CVEs** · **0 Miri UB (CI-verified)** · Hardened C++17 FFI |
 
 ---
 
@@ -156,31 +156,41 @@ Measured on an **NVIDIA A100 (`sm_80`) GPU** with **CUDA 12+ and TensorRT 11.5**
 | | C++17 TensorRT 11.5 (FP16) | 3 | 822.8 | 226.43 | 3,641.2 | 3,879.8 | 39.9× | 3.74× |
 | | **BorrowPHY Safe Rust (FP16)** | **3** | **823.3** | **226.54** | **3,639.1** | **3,911.1** | **39.9×** | **3.74×** |
 
-### 2. Strongly-Typed FP16 Half-Bandwidth DMA & Nsight Systems Profiling
+### 2. Captured CUDA Graphs, Full End-to-End Safe L1 & Half-Bandwidth FP16 DMA
+
+Measured on **NVIDIA A100-SXM4-40GB (`CUDA 13.0`, `TensorRT 11.5.0.63`)** across 3,000 open-loop paced 5G NR $\mu=2$ (`250 µs`) slots ([`cudagraph_and_e2e_l1_contrast.csv`](docs/evidence/cudagraph_and_e2e_l1_contrast.csv)):
+
+| Execution Mode (3,000 Open-Loop $\mu=2$ Slots · 3 Streams · FP16) | Min (µs) | P50 (µs) | P99 (µs) | P99.9 (µs) | Max (µs) | Jitter (µs) | Misses (<250 µs) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Ungraphed FP16 (`enqueueV3`) | 120.7 | 128.4 | 143.6 | 168.7 | 253.7 | 40.26 | 0.0333% (1/3000) |
+| **Captured CUDA Graph FP16 (`--cuda-graph`)** | **87.2** | **92.5** | **96.7** | **101.7** | **102.8** | **9.17** | **0.0000% (0/3000)** |
+| **Full Safe L1 (`eCPRI BFP9 + Graph + HARQ-IR + LDPC + CRC-24A`)** | **91.4** | **105.7** | **116.4** | **124.5** | **127.5** | **18.76** | **0.0000% (0/3000)** |
+
+- **Per-Slot CUDA Graphs**: Cuts P50 latency by **28.0%** (`128.4 → 92.5 µs`), slashes worst-case Max latency by **59.5%** (`253.7 → 102.8 µs`), tightens tail jitter by **4.39×** (`40.26 → 9.17 µs`), and eliminates all deadline misses (**0 / 3,000**).
+- **Full End-to-End Safe L1 Inside Half a $\mu=2$ Slot**: Adding zero-copy O-RAN Split 7.2x eCPRI BFP9 decompression + 16-process HARQ-IR + 5G NR QC-LDPC + CRC-24A (`#![forbid(unsafe_code)]`, 0 heap allocations) finishes in **`105.7 µs` P50 / `127.5 µs` Max** — still **`22.7 µs` faster than ungraphed neural inference alone** and nearly **2× below the `250 µs` $\mu=2$ deadline**.
+- **5G NR $\mu=1$ (`500 µs`) Full 20 MHz Compliance**: On `51rb` (20 MHz, 1 stream), strongly-typed FP16 cuts P50 latency from `509.7 µs` down to **`447.2 µs`** (`P99 = 462.6 µs < 500 µs`).
 
 <p align="center">
   <img src="docs/results/fp16_vs_tf32_speedup.svg" alt="NVIDIA A100 TF32 vs Strongly-Typed FP16 Half-Bandwidth DMA" width="760"/>
 </p>
 
-| Nsight Systems (`nsys`) Metric (350 slots, 3 streams, 6 RB) | TF32 / FP32 I/O | Strongly-Typed FP16 | Improvement |
-|---|---:|---:|---:|
-| Primary GEMM Kernel (avg) | `11.46 µs` (`tf32`) | **`7.39 µs`** (`sm80_xmma_f16f16`) | **1.55× faster** |
-| Total GPU Compute / Slot | `287.7 µs` | **`213.1 µs`** | **-25.9%** |
-| H2D Pinned PCIe DMA (median) | `3.10 µs` (16 KB) | **`1.60 µs`** (8 KB) | **1.94× faster** |
-| D2H Pinned PCIe DMA (median) | `2.66 µs` (16 KB) | **`2.24 µs`** (8 KB) | **-15.8%** |
-| Total DMA % of GPU Time | `2.13%` | **`1.88%`** | Zero staging copies |
+### 3. 4-RX MIMO + $N_0$-Conditioned DeepRx Zero-Shot OOD Generalization (`140,000` LDPC Blocks) & CDL-C Coded BLER
 
-- **5G NR $\mu=1$ (`500 µs`) Full 20 MHz Compliance**: On `51rb` (20 MHz, 1 stream), FP16 cuts P50 latency from `509.7 µs` down to **`447.2 µs`** (`P99 = 462.6 µs < 500 µs`).
-- **5G NR $\mu=2$ (`250 µs`) Real-Time Open-Loop Breakthrough**: Folding `BatchNorm2d` into `Conv2D` inside the strongly-typed FP16 DeepRx engine sustains **3,000 open-loop paced $\mu=2$ slots (`4,000.65 slots/s`)** with **0.000% deadline misses and 0.000% drops** (`Min = 119.6 µs`, **`P50 = 128.1 µs`**, `P99 = 135.3 µs`, `P99.9 = 154.3 µs`, **`Max = 183.5 µs < 250 µs`**, **`26.3 µs` tail jitter**).
-
-### 3. Real 3GPP CDL-C (`30 m/s`) + 5G NR LDPC Coded BLER & Multi-Stream Scaling
+Trained **only** on 3GPP TR 38.901 `CDL-C` (`10–30 m/s`) and evaluated **zero-shot** across 4 channel domains at **`5,000` transport blocks/SNR** (`140,000` blocks total, exact 95% Wilson Score CIs, [`mimo_ood_bler_wilson.csv`](docs/evidence/mimo_ood_bler_wilson.csv)):
 
 <p align="center">
-  <img src="docs/results/cdlc_ldpc_bler.svg" alt="3GPP CDL-C 30 m/s + 5G NR LDPC Coded BLER" width="760"/>
+  <img src="docs/evidence/mimo_ood_bler_wilson.svg" alt="4-RX MIMO + N0-Conditioned DeepRx Zero-Shot OOD Generalization (140,000 LDPC Blocks, 95% Wilson CI)" width="100%"/>
 </p>
 
-- Evaluated over **3GPP TR 38.901 CDL-C** (`3.5 GHz`, `300 ns`, **`30 m/s = 108 km/h`**, 16-QAM, 5G NR LDPC `R = 0.5`): DeepRx achieves **`> 4 dB` coding gain** over classical LS+LMMSE (eliminating LMMSE's Doppler error floor) and **BorrowPHY TensorRT 11.5 FP16 matches Sionna FP32's coded BLER identically to 4 decimal places across every SNR point** (`99.958%–99.974%` raw soft-LLR agreement).
-- **4-RX MIMO & OOD Generalization Suite** ([`eval_mimo_ood_and_lmmse.py`](sionna_model/eval_mimo_ood_and_lmmse.py)): Extends evaluation to 4-RX MIMO + $\log_{10}(N_0)$-conditioned DeepRx across 4 channel domains (`CDL-C 30 m/s ID`, `CDL-A OOD NLoS`, `CDL-D OOD LoS`, `CDL-C 50 m/s`) with `>= 5,000` transport blocks/SNR, 95% Wilson confidence intervals, and an apples-to-apples Classical GPU LS+LMMSE latency benchmark.
+| Channel Scenario (`4-RX`, `16-QAM`, 5G NR LDPC `R=0.5`, `5,000` blks/pt) | SNR | Classical LS+LMMSE BLER | BorrowPHY DeepRx-FP16 BLER (`95% Wilson CI`) | Improvement |
+|---|---:|---:|---:|---:|
+| **CDL-C `30 m/s` (In-Distribution)** | `2.0 dB` | `100.00%` | **`1.12%`** `[0.86%, 1.45%]` | **89.3× lower BLER** |
+| **CDL-A `30 m/s` (Zero-Shot OOD NLoS Urban)** | `2.0 dB` | `100.00%` | **`0.10%`** `[0.04%, 0.23%]` | **`0.000%` at 4 dB** (vs. `4.58%`) |
+| **CDL-D `30 m/s` (Zero-Shot OOD LoS Rician)** | `0.0 dB` | `100.00%` | **`0.24%`** `[0.14%, 0.42%]` | **`0.000%` at 2 dB** (vs. `100.0%`) |
+| **CDL-C `50 m/s` = `180 km/h` (Zero-Shot OOD High-Speed)** | `4.0 dB` | `25.08%` | **`0.28%`** `[0.17%, 0.47%]` | **89.6× lower BLER** (`65×` at 6 dB) |
+| **Single-Slot A100 GPU Latency (`B = 1`)** | — | `2,960.6 µs` P50 (`3,138.1 µs` P99) | **`92.5 µs` P50** (`102.8 µs` Max CUDA Graph) | **32.0× faster on same A100** |
+
+- On single-RX high-mobility **3GPP CDL-C (`30 m/s`)** ([`cdlc_ldpc_bler.svg`](docs/results/cdlc_ldpc_bler.svg)), DeepRx achieves **`> 4 dB` coding gain** over classical LS+LMMSE and **BorrowPHY TensorRT 11.5 FP16 matches Sionna FP32's coded BLER identically to 4 decimal places across every SNR point** (`99.958%–99.974%` raw soft-LLR agreement).
 
 <p align="center">
   <img src="docs/results/latency_p50_p999.svg" alt="NVIDIA A100 End-to-End Slot Latency" width="760"/>
@@ -190,13 +200,22 @@ Measured on an **NVIDIA A100 (`sm_80`) GPU** with **CUDA 12+ and TensorRT 11.5**
 
 ## NVIDIA DevTools Hardware Proof
 
-Every GPU result in BorrowPHY is backed by **verifiable NVIDIA DevTools telemetry** — never synthetic mockups. Below is the rendered side-by-side **NVIDIA Nsight Systems (`nsys stats`)** contrast proof generated directly from verbatim A100 profiling logs ([`docs/results/nsys_summary.txt`](docs/results/nsys_summary.txt) and [`docs/results/nsys_fp16_summary.txt`](docs/results/nsys_fp16_summary.txt)) via [`scripts/render_devtools_evidence.py`](scripts/render_devtools_evidence.py):
+Every GPU result in BorrowPHY is backed by **verifiable NVIDIA DevTools captures** from an **NVIDIA A100-SXM4-40GB** (`Driver 580.82.07`, `CUDA 13.0`, `TensorRT 11.5.0.63`, `Nsight Systems 2025.3.1.0`, `Nsight Compute 2025.3.1.0`). All verbatim logs, TensorRT per-layer profiles (`trtexec_fp16_cudagraph_profile.txt`), and capture instructions are archived in [`docs/evidence/`](docs/evidence/) (see [`DEVTOOLS_PROOF_GUIDE.md`](docs/evidence/DEVTOOLS_PROOF_GUIDE.md)):
 
+### 1. Nsight Systems (`nsys 2025.3`) — Ungraphed `enqueueV3` vs. Captured CUDA Graph (`8,045 → 400` Driver Calls)
+<p align="center">
+  <img src="docs/evidence/nsys_a100_cudagraph_proof.svg" alt="NVIDIA Nsight Systems A100 Verbatim Ungraphed vs Captured CUDA Graph Proof" width="100%"/>
+</p>
+
+### 2. Nsight Systems (`nsys`) — TF32/FP32 vs. Strongly-Typed FP16 Half-Bandwidth DMA (`1.94×` Faster H2D)
 <p align="center">
   <img src="docs/evidence/nsys_a100_tf32_vs_fp16_proof.svg" alt="NVIDIA Nsight Systems A100 Verbatim TF32 vs Strongly-Typed FP16 Hardware Proof" width="100%"/>
 </p>
 
-For step-by-step instructions on capturing **live NVIDIA Nsight Systems GUI timelines** (`.nsys-rep` with `--cuda-graph-trace=node` and NVTX markers), `nvidia-smi` hardware attestations, and `trtexec --dumpProfile` layer profiles via [`BorrowPHY_Colab_v5_Industry_Grade_Eval.ipynb`](notebooks/BorrowPHY_Colab_v5_Industry_Grade_Eval.ipynb), see [`docs/evidence/DEVTOOLS_PROOF_GUIDE.md`](docs/evidence/DEVTOOLS_PROOF_GUIDE.md).
+### 3. Hardware & NVIDIA Toolkit Attestation (`nvidia-smi`, `nvcc`, `trtexec`, `nsys`, `ncu`)
+<p align="center">
+  <img src="docs/evidence/devtools_hardware_attestation.svg" alt="NVIDIA A100-SXM4-40GB DevTools Hardware and Toolkit Attestation" width="100%"/>
+</p>
 
 ---
 
@@ -208,7 +227,7 @@ In **TESSERON**, BorrowPHY's affine typestate DMA pool (`HostPinned → DeviceIn
 
 | Standalone Repository | TESSERON Engine | Layer / Role | Key Capabilities & Verified Results |
 | :--- | :--- | :--- | :--- |
-| **[BorrowPHY](https://github.com/DuhItzAniket/BorrowPHY)** *(this repo)* | **`Kymara`** (`kymara-phy`) | **L1 Neural PHY** | Affine typestate zero-copy CUDA/TensorRT 11 FP16 + CUDA-Graph neural receiver, O-RAN eCPRI BFP9, QC-LDPC/HARQ-IR & RCU `EngineBank` (`128.1 µs` P50 standalone; `164.46 µs` P50 inside TESSERON). |
+| **[BorrowPHY](https://github.com/DuhItzAniket/BorrowPHY)** *(this repo)* | **`Kymara`** (`kymara-phy`) | **L1 Neural PHY** | Affine typestate zero-copy CUDA/TensorRT 11 FP16 + CUDA-Graph neural receiver, O-RAN eCPRI BFP9, QC-LDPC/HARQ-IR & RCU `EngineBank` (`92.5 µs` CUDA-Graph / `105.7 µs` full L1 P50 standalone; `164.46 µs` P50 inside TESSERON). |
 | **[GlintSDF](https://github.com/DuhItzAniket/GlintSDF)** | **`Kovara`** (`kovara-sdf`) | **6G ISAC Sensing** | Lock-free 2D/3D Range-Doppler DSP, `NeuralMTI` clutter notch, $O(1)$ CA-CFAR, Gauss-Newton multi-target tracking & Sionna RT (`0.28 µs` wait-free ingress tap & 3D Fresnel Time-to-Blockage predictor in TESSERON). |
 | **[Ferricage](https://github.com/DuhItzAniket/Ferricage)** | **`Apsidal`** (`apsidal-du`) | **O-RAN DU AI dApps** | Deterministic Rust + Wasmtime AOT SIMD128 sandbox for sub-millisecond O-RAN DU real-time control (`0.85 µs` P50 reflex grant, `174 ns` zero-alloc standby spare-instance fault containment in TESSERON). |
 | **[PithRoute](https://github.com/DuhItzAniket/PithRoute)** | **`Oktara`** (`oktara-upf`) | **Semantic 6G UPF** | Zero-copy channel-adaptive semantic tensor pruner, BatchNorm mean-shift compensator (`54.23×` lower deep-fade MSE) & QUIC RFC 9221 datagram routing (`19.25 µs` P50, `0.44 ms` frame P99 in TESSERON). |

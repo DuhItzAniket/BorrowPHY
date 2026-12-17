@@ -84,8 +84,8 @@
   <!-- Card 1: NVIDIA Green -->
   <g transform="translate(48, 222)">
     <rect width="176" height="68" rx="10" fill="#0B1218" stroke="#76B900" stroke-width="1.4"/>
-    <text x="14" y="31" fill="#76B900" font-size="24" font-weight="800" font-family="'JetBrains Mono', 'Fira Code', monospace">128.1 µs</text>
-    <text x="14" y="52" fill="#CBD5E1" font-size="11.5" font-weight="500">P50 µ=2 Open-Loop (0% Miss)</text>
+    <text x="14" y="31" fill="#76B900" font-size="24" font-weight="800" font-family="'JetBrains Mono', 'Fira Code', monospace">92.5 µs</text>
+    <text x="14" y="52" fill="#CBD5E1" font-size="11.2" font-weight="500">CUDA-Graph µ=2 (102.8 Max)</text>
   </g>
 
   <!-- Card 2: Electric Cyan -->
