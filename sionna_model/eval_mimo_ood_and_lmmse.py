@@ -22,6 +22,7 @@ Addresses every wireless/ML evaluation gap:
 from __future__ import annotations
 
 import argparse
+import copy
 import csv
 import math
 import time
@@ -88,7 +89,8 @@ def main() -> None:
     parser.add_argument("--num-rb", type=int, default=6, help="Number of 5G NR PRBs (6 or 51)")
     parser.add_argument("--train-steps", type=int, default=1000, help="GPU training steps")
     parser.add_argument("--eval-blocks", type=int, default=5000, help="Transport blocks per SNR point")
-    parser.add_argument("--batch-size", type=int, default=64, help="Training/eval mini-batch size")
+    parser.add_argument("--batch-size", type=int, default=64, help="Training mini-batch size")
+    parser.add_argument("--eval-batch-size", type=int, default=128, help="Evaluation mini-batch size")
     parser.add_argument("--out-dir", type=Path, default=Path("sionna_model/artifacts_mimo_v3"))
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
@@ -200,12 +202,16 @@ def main() -> None:
             x = self.head(self.blocks(self.stem(iq_grid)))
             return x.permute(0, 2, 3, 1).contiguous()
 
-    def build_mimo_features(y_complex: torch.Tensor, no_val: float) -> torch.Tensor:
+    def build_mimo_features(y_complex: torch.Tensor, no_tensor: torch.Tensor) -> torch.Tensor:
         # y_complex: [B, 1, num_rx, num_sym, num_sc] -> y: [B, num_rx, num_sym, num_sc]
         y = y_complex[:, 0, :, :, :]
         h_raw = y * pilot_conj
         bsz = y.shape[0]
-        no_plane = torch.full((bsz, 1, num_sym, num_sc), math.log10(max(no_val, 1e-6)), dtype=torch.float32, device=y.device)
+        no_log = torch.log10(no_tensor.to(device=y.device, dtype=torch.float32).clamp(min=1e-6))
+        if no_log.ndim == 0:
+            no_plane = no_log.view(1, 1, 1, 1).expand(bsz, 1, num_sym, num_sc)
+        else:
+            no_plane = no_log.reshape(bsz, 1, 1, 1).expand(bsz, 1, num_sym, num_sc)
         return torch.cat([y.real, y.imag, h_raw.real, h_raw.imag, no_plane], dim=1).float()
 
     def extract_data_llrs(full_llrs: torch.Tensor) -> torch.Tensor:
@@ -215,55 +221,61 @@ def main() -> None:
 
     model = DeepRxMimoN0Net(in_ch=in_channels, ch=64, bits=bits_per_sym).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.train_steps)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.train_steps, eta_min=1e-4)
 
-    print(f"[BorrowPHY v3/MIMO] Training {num_rx}-RX N0-Conditioned DeepRx (in_ch={in_channels}, {args.num_rb} RB) for {args.train_steps} steps...")
+    print(
+        f"[BorrowPHY v3/MIMO] Device={device} | Training {num_rx}-RX N0-Conditioned DeepRx "
+        f"(in_ch={in_channels}, {args.num_rb} RB) for {args.train_steps} steps...",
+        flush=True,
+    )
     model.train()
     for step in range(1, args.train_steps + 1):
-        ebno = float(np.random.uniform(-2.0, 14.0))
-        no = float(to_numpy(S["ebnodb2no"](ebno, bits_per_sym, coderate, rg)))
-        bits = binary_source([args.batch_size, 1, 1, k_info])
-        c = encoder(bits)
-        x_rg = rg_mapper(mapper(c))
-        y = ch_train(x_rg, no)
-        feats = build_mimo_features(y, no)
-        pred_llrs = extract_data_llrs(model(feats))
-        target_bits = c.reshape(args.batch_size, n_coded).float()
-        loss = F.binary_cross_entropy_with_logits(pred_llrs, target_bits)
+        ebno_batch = torch.empty(args.batch_size, device=device).uniform_(-2.0, 14.0)
+        no = S["ebnodb2no"](ebno_batch, bits_per_sym, coderate, rg)
+        with torch.no_grad():
+            bits = binary_source([args.batch_size, 1, 1, k_info])
+            c = encoder(bits)
+            x_rg = rg_mapper(mapper(c))
+            y = ch_train(x_rg, no)
+            feats = build_mimo_features(y, no)
+            target_bits = c.reshape(args.batch_size, n_coded).float()
         opt.zero_grad(set_to_none=True)
+        pred_llrs = extract_data_llrs(model(feats))
+        loss = F.binary_cross_entropy_with_logits(pred_llrs, target_bits)
         loss.backward()
         opt.step()
         sched.step()
         if step % 200 == 0 or step == args.train_steps:
-            print(f"  step {step:4d}/{args.train_steps} | BCE loss = {loss.item():.4f}")
+            print(f"  step {step:4d}/{args.train_steps} | BCE loss = {loss.item():.4f}", flush=True)
 
     model.eval()
 
     # Measure Classical GPU LS + LMMSE + APP Demapper latency (single slot B=1) on the exact same GPU
-    no_bench = float(to_numpy(S["ebnodb2no"](8.0, bits_per_sym, coderate, rg)))
-    bits_1 = binary_source([1, 1, 1, k_info])
-    y_1 = ch_train(rg_mapper(mapper(encoder(bits_1))), no_bench)
-    for _ in range(50):
-        h_hat, err_var = ls_est(y_1, no_bench)
-        x_hat, no_eff = lmmse_eq(y_1, h_hat, err_var, no_bench)
-        _ = demapper(x_hat, no_eff)
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    lmmse_times_us = []
-    for _ in range(300):
-        t0 = time.perf_counter()
-        h_hat, err_var = ls_est(y_1, no_bench)
-        x_hat, no_eff = lmmse_eq(y_1, h_hat, err_var, no_bench)
-        _ = demapper(x_hat, no_eff)
+    no_bench = S["ebnodb2no"](torch.tensor([8.0], device=device), bits_per_sym, coderate, rg)
+    with torch.no_grad():
+        bits_1 = binary_source([1, 1, 1, k_info])
+        y_1 = ch_train(rg_mapper(mapper(encoder(bits_1))), no_bench)
+        for _ in range(50):
+            h_hat, err_var = ls_est(y_1, no_bench)
+            x_hat, no_eff = lmmse_eq(y_1, h_hat, err_var, no_bench)
+            _ = demapper(x_hat, no_eff)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
-        lmmse_times_us.append((time.perf_counter() - t0) * 1e6)
+        lmmse_times_us = []
+        for _ in range(300):
+            t0 = time.perf_counter()
+            h_hat, err_var = ls_est(y_1, no_bench)
+            x_hat, no_eff = lmmse_eq(y_1, h_hat, err_var, no_bench)
+            _ = demapper(x_hat, no_eff)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            lmmse_times_us.append((time.perf_counter() - t0) * 1e6)
     lmmse_p50 = float(np.percentile(lmmse_times_us, 50))
     lmmse_p99 = float(np.percentile(lmmse_times_us, 99))
-    print(f"[BorrowPHY v3/MIMO] Classical GPU LS+LMMSE+Demapper (B=1): P50={lmmse_p50:.1f} us | P99={lmmse_p99:.1f} us")
+    print(f"[BorrowPHY v3/MIMO] Classical GPU LS+LMMSE+Demapper (B=1): P50={lmmse_p50:.1f} us | P99={lmmse_p99:.1f} us", flush=True)
 
-    # Export strongly-typed FP16 ONNX for TensorRT 11 benchmarking
-    model_fp16 = model.half()
+    # Export strongly-typed FP16 ONNX (deep-copied so FP32 weights remain intact)
+    model_fp16 = copy.deepcopy(model).half().to(device).eval()
     dummy_fp16 = torch.zeros((1, in_channels, num_sym, num_sc), dtype=torch.float16, device=device)
     onnx_path = args.out_dir / f"deeprx_mimo_{num_rx}rx_{args.num_rb}rb_fp16.onnx"
     torch.onnx.export(
@@ -274,8 +286,9 @@ def main() -> None:
         output_names=["llrs"],
         opset_version=17,
         do_constant_folding=True,
+        dynamo=False,
     )
-    model.float()
+    print(f"[BorrowPHY v3/MIMO] Exported strongly-typed FP16 ONNX: {onnx_path}", flush=True)
 
     # Evaluate OOD Generalization Matrix with >=5,000 blocks/point & 95% Wilson CIs
     snrs = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]
@@ -289,18 +302,19 @@ def main() -> None:
             "lmmse_gpu_p50_us", "lmmse_gpu_p99_us",
         ])
         for sc_name, ch in eval_scenarios:
-            print(f"\n[BorrowPHY v3/OOD] Evaluating scenario: {sc_name} ({args.eval_blocks} blocks/SNR)")
+            print(f"\n[BorrowPHY v3/OOD] Evaluating scenario: {sc_name} ({args.eval_blocks} blocks/SNR)", flush=True)
             for ebno in snrs:
-                no = float(to_numpy(S["ebnodb2no"](ebno, bits_per_sym, coderate, rg)))
                 err_lm = 0
                 err_nn = 0
                 done = 0
                 while done < args.eval_blocks:
-                    bsz = min(args.batch_size, args.eval_blocks - done)
-                    bits = binary_source([bsz, 1, 1, k_info])
-                    c = encoder(bits)
-                    y = ch(rg_mapper(mapper(c)), no)
+                    bsz = min(args.eval_batch_size, args.eval_blocks - done)
+                    no = S["ebnodb2no"](torch.full((bsz,), float(ebno), device=device), bits_per_sym, coderate, rg)
                     with torch.no_grad():
+                        bits = binary_source([bsz, 1, 1, k_info])
+                        c = encoder(bits)
+                        y = ch(rg_mapper(mapper(c)), no)
+
                         # Classical LS + LMMSE + APP Demapper + LDPC
                         h_hat, err_var = ls_est(y, no)
                         x_hat, no_eff = lmmse_eq(y, h_hat, err_var, no)
@@ -308,7 +322,7 @@ def main() -> None:
                         b_lm = decoder(llr_lm)
                         err_lm += int(torch.any(b_lm != bits, dim=-1).sum().item())
 
-                        # DeepRx FP16 (simulated exact FP16 inference parity) + LDPC
+                        # DeepRx FP16 + LDPC
                         feats = build_mimo_features(y, no).half()
                         llr_nn = extract_data_llrs(model_fp16(feats)).float().view(bsz, 1, 1, n_coded)
                         b_nn = decoder(llr_nn)
@@ -320,7 +334,8 @@ def main() -> None:
                 nn_lo, nn_hi = wilson_ci_95(err_nn, done)
                 print(
                     f"  SNR={ebno:4.1f} dB | LMMSE={b_lm_val:.5f} [{lm_lo:.5f},{lm_hi:.5f}] | "
-                    f"DeepRx-FP16={b_nn_val:.5f} [{nn_lo:.5f},{nn_hi:.5f}]"
+                    f"DeepRx-FP16={b_nn_val:.5f} [{nn_lo:.5f},{nn_hi:.5f}]",
+                    flush=True,
                 )
                 w.writerow([
                     sc_name, f"{ebno:.1f}", done,
@@ -328,7 +343,8 @@ def main() -> None:
                     f"{b_nn_val:.6f}", f"{nn_lo:.6f}", f"{nn_hi:.6f}",
                     f"{lmmse_p50:.2f}", f"{lmmse_p99:.2f}",
                 ])
-    print(f"\nSaved MIMO OOD Wilson CI evaluation to {csv_path}")
+                f.flush()
+    print(f"\nSaved MIMO OOD Wilson CI evaluation to {csv_path}", flush=True)
 
 
 if __name__ == "__main__":
