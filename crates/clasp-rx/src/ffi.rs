@@ -71,6 +71,17 @@ mod backend {
             out_ctx: *mut *mut TrtContextHandle,
         ) -> i32;
         fn trt_context_destroy(ctx: *mut TrtContextHandle);
+        fn trt_context_set_optimization_profile(
+            ctx: *mut TrtContextHandle,
+            profile_index: i32,
+            cuda_stream: *mut c_void,
+        ) -> i32;
+        fn trt_context_set_input_shape(
+            ctx: *mut TrtContextHandle,
+            iq_tensor_name: *const c_char,
+            nb_dims: i32,
+            dims: *const i64,
+        ) -> i32;
         fn trt_context_enqueue_v3(
             ctx: *mut TrtContextHandle,
             iq_tensor_name: *const c_char,
@@ -180,6 +191,51 @@ mod backend {
     unsafe impl Send for RawTrtContext {}
 
     impl RawTrtContext {
+        pub(crate) fn set_optimization_profile(
+            &mut self,
+            profile_index: i32,
+            stream_addr: usize,
+        ) -> Result<(), TrtFfiError> {
+            // SAFETY: `self.ptr` is a live `IExecutionContext` with exclusive `&mut self` access.
+            let code = unsafe {
+                trt_context_set_optimization_profile(
+                    self.ptr.as_ptr(),
+                    profile_index,
+                    stream_addr as *mut c_void,
+                )
+            };
+            if code != 0 {
+                return Err(TrtFfiError {
+                    code,
+                    context: "trt_context_set_optimization_profile",
+                });
+            }
+            Ok(())
+        }
+
+        pub(crate) fn set_input_shape(
+            &mut self,
+            iq_name: &CString,
+            dims: &[i64],
+        ) -> Result<(), TrtFfiError> {
+            // SAFETY: `self.ptr` is live, `iq_name` is NUL-terminated, and `dims` is a valid slice.
+            let code = unsafe {
+                trt_context_set_input_shape(
+                    self.ptr.as_ptr(),
+                    iq_name.as_ptr(),
+                    dims.len() as i32,
+                    dims.as_ptr(),
+                )
+            };
+            if code != 0 {
+                return Err(TrtFfiError {
+                    code,
+                    context: "trt_context_set_input_shape",
+                });
+            }
+            Ok(())
+        }
+
         #[allow(clippy::too_many_arguments)]
         pub(crate) fn enqueue_v3(
             &mut self,
@@ -258,14 +314,28 @@ mod backend {
                     context: "mock plan header invalid (use clasp_rx::build_mock_plan)",
                 });
             }
-            let read_u64 = |off: usize| -> i64 {
-                u64::from_le_bytes(plan_bytes[off..off + 8].try_into().unwrap()) as i64
+            let read_u64 = |off: usize| -> Result<i64, TrtFfiError> {
+                let bytes: [u8; 8] = plan_bytes
+                    .get(off..off + 8)
+                    .and_then(|s| s.try_into().ok())
+                    .ok_or(TrtFfiError {
+                        code: -3,
+                        context: "mock plan header truncated",
+                    })?;
+                Ok(u64::from_le_bytes(bytes) as i64)
             };
-            let batch = read_u64(16);
-            let n_rx = read_u64(24);
-            let n_sym = read_u64(32);
-            let n_sc = read_u64(40);
-            let bits = u32::from_le_bytes(plan_bytes[48..52].try_into().unwrap()) as i64;
+            let batch = read_u64(16)?;
+            let n_rx = read_u64(24)?;
+            let n_sym = read_u64(32)?;
+            let n_sc = read_u64(40)?;
+            let bits_bytes: [u8; 4] = plan_bytes
+                .get(48..52)
+                .and_then(|s| s.try_into().ok())
+                .ok_or(TrtFfiError {
+                    code: -3,
+                    context: "mock plan bits field truncated",
+                })?;
+            let bits = u32::from_le_bytes(bits_bytes) as i64;
             let dtype = TensorDtype::from_raw(plan_bytes[52]);
 
             Ok(Self {
@@ -298,11 +368,11 @@ mod backend {
 
         pub(crate) fn create_context(&self) -> Result<RawTrtContext, TrtFfiError> {
             Ok(RawTrtContext {
-                batch: self.iq_dims[0] as usize,
-                num_rx_ant: (self.iq_dims[1] / 2) as usize,
-                num_sym: self.iq_dims[2] as usize,
-                num_sc: self.iq_dims[3] as usize,
-                bits_per_sym: self.llr_dims[3] as usize,
+                batch: self.iq_dims[0].max(1) as usize,
+                num_rx_ant: (self.iq_dims[1] / 2).max(1) as usize,
+                num_sym: self.iq_dims[2].max(1) as usize,
+                num_sc: self.iq_dims[3].max(1) as usize,
+                bits_per_sym: self.llr_dims[3].max(1) as usize,
                 dtype: self.dtype,
             })
         }
@@ -318,6 +388,37 @@ mod backend {
     }
 
     impl RawTrtContext {
+        pub(crate) fn set_optimization_profile(
+            &mut self,
+            profile_index: i32,
+            _stream_addr: usize,
+        ) -> Result<(), TrtFfiError> {
+            if profile_index < 0 {
+                return Err(TrtFfiError {
+                    code: -1,
+                    context: "mock negative optimization profile",
+                });
+            }
+            Ok(())
+        }
+
+        pub(crate) fn set_input_shape(
+            &mut self,
+            _iq_name: &CString,
+            dims: &[i64],
+        ) -> Result<(), TrtFfiError> {
+            if dims.len() != 4 || dims.iter().any(|&d| d <= 0) {
+                return Err(TrtFfiError {
+                    code: -2,
+                    context: "mock invalid dynamic input shape",
+                });
+            }
+            self.batch = dims[0] as usize;
+            self.num_rx_ant = (dims[1] / 2).max(1) as usize;
+            self.num_sym = dims[2] as usize;
+            self.num_sc = dims[3] as usize;
+            Ok(())
+        }
         /// Deterministic analytical neural-receiver stand-in operating directly on the
         /// mock device I/Q and LLR slices (zero intermediate copies).
         ///

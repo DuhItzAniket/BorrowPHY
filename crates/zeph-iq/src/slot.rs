@@ -228,6 +228,44 @@ impl<'pool> RxSlotBuffer<'pool, HostPinned> {
         inner.lease.record_event(stream.raw())?;
         Ok(RxSlotBuffer::from_inner(inner))
     }
+
+    /// Enqueue H2D DMA during CUDA stream graph capture (without recording a host event
+    /// inside the captured graph; completion event is recorded on `launch_graph`).
+    pub fn submit_h2d_for_capture(
+        mut self,
+        stream: &CudaStream,
+    ) -> Result<InFlightSlot<'pool>, CudaError> {
+        let mut inner = self
+            .inner
+            .take()
+            .expect("PinnedSlot inner must be present before submit_h2d_for_capture");
+        inner.lease.memcpy_h2d_async(stream.raw())?;
+        Ok(RxSlotBuffer::from_inner(inner))
+    }
+
+    /// Replay a pre-captured per-slot [`crate::CudaGraphExec`] (`[H2D -> TensorRT -> D2H]`)
+    /// in a single `cudaGraphLaunch` call and transition ownership into [`InFlightSlot`].
+    ///
+    /// Verifies `graph.slot_id() == self.slot_id()` before launch so a graph captured for one
+    /// slot's device addresses can never be replayed against a different slot.
+    pub fn launch_graph(
+        mut self,
+        graph: &crate::stream::CudaGraphExec,
+        stream: &CudaStream,
+    ) -> Result<InFlightSlot<'pool>, CudaError> {
+        let inner = self
+            .inner
+            .take()
+            .expect("PinnedSlot inner must be present before launch_graph");
+        if graph.slot_id() != inner.slot_id {
+            // Re-insert so Drop cleanly returns the slot to the pool without leaking.
+            self.inner = Some(inner);
+            return Err(CudaError::new(-2, "CudaGraphExec slot_id mismatch"));
+        }
+        graph.launch(stream.raw())?;
+        inner.lease.record_event(stream.raw())?;
+        Ok(RxSlotBuffer::from_inner(inner))
+    }
 }
 
 impl<'pool> RxSlotBuffer<'pool, DeviceInFlight> {
@@ -258,6 +296,14 @@ impl<'pool> RxSlotBuffer<'pool, DeviceInFlight> {
         let inner = self.inner_mut();
         inner.lease.memcpy_d2h_async(stream.raw())?;
         inner.lease.record_event(stream.raw())?;
+        Ok(())
+    }
+
+    /// Enqueue D2H DMA during CUDA stream graph capture (without recording a host event
+    /// inside the captured graph).
+    pub fn enqueue_d2h_for_capture(&mut self, stream: &CudaStream) -> Result<(), CudaError> {
+        let inner = self.inner_mut();
+        inner.lease.memcpy_d2h_async(stream.raw())?;
         Ok(())
     }
 

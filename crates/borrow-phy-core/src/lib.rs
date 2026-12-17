@@ -6,9 +6,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod fronthaul;
+pub mod hot_swap;
+pub mod ldpc_harq;
 pub mod parity;
 pub mod pipeline;
 
+pub use fronthaul::{
+    decompress_ecpri_bfp9_into_f16, decompress_ecpri_bfp9_into_f32, encode_ecpri_bfp9_symbol,
+    parse_oran_uplane_header, FronthaulError, OranUplaneHeader, BFP9_BYTES_PER_PRB,
+    ORAN_UPLANE_HEADER_BYTES,
+};
+pub use hot_swap::EngineBank;
+pub use ldpc_harq::{
+    attach_crc24a, crc24a, verify_crc24a, DecodeResult, HarqSoftBufferPool, NrLdpcDecoder,
+    MAX_HARQ_PROCESSES,
+};
 pub use parity::{evaluate_llr_parity, read_f32_bin, ParityReport};
 pub use pipeline::{
     CompletedOutput, PipelineConfig, PipelineError, SubmitOutcome, TripleBufferedPipeline,

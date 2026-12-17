@@ -9,7 +9,9 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use clasp_rx::{ClaspError, ExecutionContext, NeuralRxEngine, TensorDtype};
-use zeph_iq::{CompletedSlot, CudaError, CudaStream, InFlightSlot, OfdmGridShape, SlotPool, F16};
+use zeph_iq::{
+    CompletedSlot, CudaError, CudaGraphExec, CudaStream, InFlightSlot, OfdmGridShape, SlotPool, F16,
+};
 
 /// Error returned by [`TripleBufferedPipeline`] operations.
 #[derive(Debug)]
@@ -97,6 +99,8 @@ pub struct TripleBufferedPipeline<'pool, 'engine> {
     pool: &'pool SlotPool,
     streams: Vec<CudaStream>,
     contexts: Vec<ExecutionContext<'engine>>,
+    slot_graphs: Vec<Option<CudaGraphExec>>,
+    cuda_graphs_enabled: bool,
     in_flight: VecDeque<InFlightEntry<'pool>>,
     next_stream: usize,
     frames_submitted: u64,
@@ -138,16 +142,90 @@ impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
             contexts.push(engine.create_context()?);
         }
 
+        let mut slot_graphs = Vec::with_capacity(pool.capacity());
+        for _ in 0..pool.capacity() {
+            slot_graphs.push(None);
+        }
+
         Ok(Self {
             pool,
             streams,
             contexts,
+            slot_graphs,
+            cuda_graphs_enabled: false,
             in_flight: VecDeque::with_capacity(config.num_streams),
             next_stream: 0,
             frames_submitted: 0,
             frames_completed: 0,
             frames_dropped: 0,
         })
+    }
+
+    /// Capture one executable CUDA Graph (`[H2D -> TensorRT enqueueV3 -> D2H]`) per pre-allocated
+    /// slot in `SlotPool`, collapsing steady-state per-slot CPU launch overhead into a single
+    /// `cudaGraphLaunch` call.
+    ///
+    /// Must be called while the pipeline is idle (`in_flight` empty). Returns the number of
+    /// captured per-slot CUDA graphs.
+    pub fn capture_cuda_graphs(&mut self) -> Result<usize, PipelineError> {
+        if !self.in_flight.is_empty() {
+            return Err(PipelineError::InvalidConfig(
+                "capture_cuda_graphs must be called when no slots are in flight",
+            ));
+        }
+        let mut acquired = Vec::with_capacity(self.pool.capacity());
+        while let Some(slot) = self.pool.try_acquire() {
+            acquired.push(slot);
+        }
+        if acquired.is_empty() {
+            return Err(PipelineError::InvalidConfig(
+                "no free slots in SlotPool to capture CUDA graphs",
+            ));
+        }
+
+        let mut captured_count = 0usize;
+        for pinned in acquired {
+            let slot_id = pinned.slot_id();
+            let s_idx = slot_id % self.streams.len();
+            let stream = &self.streams[s_idx];
+            let ctx = &mut self.contexts[s_idx];
+
+            // Warmup pass outside capture so TensorRT initializes cuBLAS/cuDNN workspace once.
+            let mut warm = pinned.submit_h2d(stream)?;
+            ctx.enqueue_slot(&mut warm, stream)?;
+            warm.enqueue_d2h(stream)?;
+            let done = warm.synchronize()?;
+            let mut pinned_for_cap = Some(done.recycle());
+
+            // Capture exact [H2D -> TRT enqueueV3 -> D2H] node graph for this slot's fixed pointers.
+            let mut captured_slot_holder = None;
+            let graph = stream.capture_slot_graph(slot_id, |cap_stream| -> Result<(), PipelineError> {
+                let p = pinned_for_cap
+                    .take()
+                    .expect("pinned_for_cap present during capture");
+                let mut inf = p.submit_h2d_for_capture(cap_stream)?;
+                ctx.enqueue_slot(&mut inf, cap_stream)?;
+                inf.enqueue_d2h_for_capture(cap_stream)?;
+                captured_slot_holder = Some(inf);
+                Ok(())
+            })?;
+
+            // Synchronize/drop the temporary InFlightSlot handle so the slot returns cleanly to the pool.
+            if let Some(inf) = captured_slot_holder {
+                let _ = inf.synchronize()?;
+            }
+            self.slot_graphs[slot_id] = Some(graph);
+            captured_count += 1;
+        }
+
+        self.cuda_graphs_enabled = true;
+        Ok(captured_count)
+    }
+
+    /// Returns `true` if per-slot CUDA Graph replay is currently active.
+    #[must_use]
+    pub const fn cuda_graphs_enabled(&self) -> bool {
+        self.cuda_graphs_enabled
     }
 
     /// Configured OFDM resource grid geometry.
@@ -210,12 +288,7 @@ impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
 
         let stream_idx = self.next_stream;
         self.next_stream = (self.next_stream + 1) % self.streams.len();
-        let stream = &self.streams[stream_idx];
-        let ctx = &mut self.contexts[stream_idx];
-
-        let mut in_flight = pinned.submit_h2d(stream)?;
-        ctx.enqueue_slot(&mut in_flight, stream)?;
-        in_flight.enqueue_d2h(stream)?;
+        let in_flight = self.dispatch_pinned(pinned, stream_idx)?;
 
         self.in_flight.push_back(InFlightEntry {
             slot: in_flight,
@@ -284,12 +357,7 @@ impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
 
         let stream_idx = self.next_stream;
         self.next_stream = (self.next_stream + 1) % self.streams.len();
-        let stream = &self.streams[stream_idx];
-        let ctx = &mut self.contexts[stream_idx];
-
-        let mut in_flight = pinned.submit_h2d(stream)?;
-        ctx.enqueue_slot(&mut in_flight, stream)?;
-        in_flight.enqueue_d2h(stream)?;
+        let in_flight = self.dispatch_pinned(pinned, stream_idx)?;
 
         self.in_flight.push_back(InFlightEntry {
             slot: in_flight,
@@ -326,12 +394,7 @@ impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
 
         let stream_idx = self.next_stream;
         self.next_stream = (self.next_stream + 1) % self.streams.len();
-        let stream = &self.streams[stream_idx];
-        let ctx = &mut self.contexts[stream_idx];
-
-        let mut in_flight = pinned.submit_h2d(stream)?;
-        ctx.enqueue_slot(&mut in_flight, stream)?;
-        in_flight.enqueue_d2h(stream)?;
+        let in_flight = self.dispatch_pinned(pinned, stream_idx)?;
 
         self.in_flight.push_back(InFlightEntry {
             slot: in_flight,
@@ -375,12 +438,7 @@ impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
 
         let stream_idx = self.next_stream;
         self.next_stream = (self.next_stream + 1) % self.streams.len();
-        let stream = &self.streams[stream_idx];
-        let ctx = &mut self.contexts[stream_idx];
-
-        let mut in_flight = pinned.submit_h2d(stream)?;
-        ctx.enqueue_slot(&mut in_flight, stream)?;
-        in_flight.enqueue_d2h(stream)?;
+        let in_flight = self.dispatch_pinned(pinned, stream_idx)?;
 
         self.in_flight.push_back(InFlightEntry {
             slot: in_flight,
@@ -409,6 +467,41 @@ impl<'pool, 'engine> TripleBufferedPipeline<'pool, 'engine> {
             on_complete(out);
         }
         Ok(())
+    }
+
+    fn dispatch_pinned(
+        &mut self,
+        pinned: zeph_iq::PinnedSlot<'pool>,
+        stream_idx: usize,
+    ) -> Result<InFlightSlot<'pool>, PipelineError> {
+        let stream = &self.streams[stream_idx];
+        let slot_id = pinned.slot_id();
+
+        if self.cuda_graphs_enabled {
+            if let Some(graph) = self.slot_graphs.get(slot_id).and_then(|g| g.as_ref()) {
+                #[cfg(feature = "cuda-trt")]
+                {
+                    return Ok(pinned.launch_graph(graph, stream)?);
+                }
+                #[cfg(not(feature = "cuda-trt"))]
+                {
+                    // In mock-gpu mode, exercise the captured graph handle while also running
+                    // deterministic mock host<->device compute for exact LLR parity tests.
+                    let mut in_flight = pinned.submit_h2d(stream)?;
+                    let ctx = &mut self.contexts[stream_idx];
+                    ctx.enqueue_slot(&mut in_flight, stream)?;
+                    in_flight.enqueue_d2h(stream)?;
+                    let _ = graph.slot_id();
+                    return Ok(in_flight);
+                }
+            }
+        }
+
+        let ctx = &mut self.contexts[stream_idx];
+        let mut in_flight = pinned.submit_h2d(stream)?;
+        ctx.enqueue_slot(&mut in_flight, stream)?;
+        in_flight.enqueue_d2h(stream)?;
+        Ok(in_flight)
     }
 
     fn retire_oldest(&mut self) -> Result<CompletedOutput<'pool>, PipelineError> {

@@ -15,6 +15,15 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::grid::{SampleDtype, F16};
 
+/// GPU device memory telemetry returned by [`query_gpu_memory_info`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuMemoryInfo {
+    /// Free GPU device memory in bytes.
+    pub free_bytes: usize,
+    /// Total GPU device memory in bytes.
+    pub total_bytes: usize,
+}
+
 /// Error returned by the CUDA runtime or mock GPU backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CudaError {
@@ -22,11 +31,27 @@ pub struct CudaError {
     pub code: i32,
     /// Human-readable operation context.
     pub context: &'static str,
+    /// Optional driver error string from `cudaGetErrorString`.
+    pub detail: Option<String>,
+}
+
+impl CudaError {
+    #[inline]
+    pub(crate) fn new(code: i32, context: &'static str) -> Self {
+        Self {
+            code,
+            context,
+            detail: None,
+        }
+    }
 }
 
 impl fmt::Display for CudaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "CUDA error {} during {}", self.code, self.context)
+        match &self.detail {
+            Some(msg) => write!(f, "CUDA error {} ({msg}) during {}", self.code, self.context),
+            None => write!(f, "CUDA error {} during {}", self.code, self.context),
+        }
     }
 }
 
@@ -39,6 +64,7 @@ impl std::error::Error for CudaError {}
 #[cfg(feature = "cuda-trt")]
 mod backend {
     use super::*;
+    use core::ffi::c_char;
 
     const CUDA_SUCCESS: i32 = 0;
     const CUDA_HOST_ALLOC_DEFAULT: u32 = 0x00;
@@ -46,8 +72,11 @@ mod backend {
     const CUDA_EVENT_DISABLE_TIMING: u32 = 0x02;
     const CUDA_MEMCPY_HOST_TO_DEVICE: i32 = 1;
     const CUDA_MEMCPY_DEVICE_TO_HOST: i32 = 2;
+    const CUDA_STREAM_CAPTURE_MODE_THREAD_LOCAL: i32 = 1;
 
     extern "C" {
+        fn cudaGetErrorString(error: i32) -> *const c_char;
+        fn cudaMemGetInfo(free: *mut usize, total: *mut usize) -> i32;
         fn cudaHostAlloc(p_host: *mut *mut c_void, size: usize, flags: u32) -> i32;
         fn cudaFreeHost(ptr: *mut c_void) -> i32;
         fn cudaMalloc(dev_ptr: *mut *mut c_void, size: usize) -> i32;
@@ -67,6 +96,16 @@ mod backend {
         fn cudaEventRecord(event: *mut c_void, stream: *mut c_void) -> i32;
         fn cudaEventSynchronize(event: *mut c_void) -> i32;
         fn cudaEventQuery(event: *mut c_void) -> i32;
+        fn cudaStreamBeginCapture(stream: *mut c_void, mode: i32) -> i32;
+        fn cudaStreamEndCapture(stream: *mut c_void, p_graph: *mut *mut c_void) -> i32;
+        fn cudaGraphInstantiateWithFlags(
+            p_graph_exec: *mut *mut c_void,
+            graph: *mut c_void,
+            flags: u64,
+        ) -> i32;
+        fn cudaGraphDestroy(graph: *mut c_void) -> i32;
+        fn cudaGraphExecDestroy(graph_exec: *mut c_void) -> i32;
+        fn cudaGraphLaunch(graph_exec: *mut c_void, stream: *mut c_void) -> i32;
     }
 
     #[inline]
@@ -74,8 +113,25 @@ mod backend {
         if code == CUDA_SUCCESS {
             Ok(())
         } else {
-            Err(CudaError { code, context })
+            // SAFETY: `cudaGetErrorString` returns a static NUL-terminated ASCII string.
+            let detail = unsafe {
+                let p = cudaGetErrorString(code);
+                if p.is_null() {
+                    None
+                } else {
+                    std::ffi::CStr::from_ptr(p).to_str().ok().map(String::from)
+                }
+            };
+            Err(CudaError { code, context, detail })
         }
+    }
+
+    pub(crate) fn query_gpu_memory_info() -> Result<GpuMemoryInfo, CudaError> {
+        let (mut free_bytes, mut total_bytes) = (0usize, 0usize);
+        // SAFETY: Both pointers refer to valid stack `usize` out-parameters.
+        let code = unsafe { cudaMemGetInfo(&mut free_bytes, &mut total_bytes) };
+        check(code, "cudaMemGetInfo")?;
+        Ok(GpuMemoryInfo { free_bytes, total_bytes })
     }
 
     pub(crate) struct RawStream {
@@ -93,10 +149,8 @@ mod backend {
             // SAFETY: `raw` is a valid stack pointer to receive the newly created stream handle.
             let code = unsafe { cudaStreamCreateWithFlags(&mut raw, CUDA_STREAM_NON_BLOCKING) };
             check(code, "cudaStreamCreateWithFlags")?;
-            let ptr = NonNull::new(raw).ok_or(CudaError {
-                code: -1,
-                context: "cudaStreamCreateWithFlags returned null",
-            })?;
+            let ptr = NonNull::new(raw)
+                .ok_or_else(|| CudaError::new(-1, "cudaStreamCreateWithFlags returned null"))?;
             Ok(Self { ptr })
         }
 
@@ -109,12 +163,62 @@ mod backend {
             let code = unsafe { cudaStreamSynchronize(self.ptr.as_ptr()) };
             check(code, "cudaStreamSynchronize")
         }
+
+        pub(crate) fn begin_capture(&self) -> Result<(), CudaError> {
+            // SAFETY: `self.ptr` is a valid non-blocking CUDA stream owned by `self`.
+            let code = unsafe {
+                cudaStreamBeginCapture(self.ptr.as_ptr(), CUDA_STREAM_CAPTURE_MODE_THREAD_LOCAL)
+            };
+            check(code, "cudaStreamBeginCapture")
+        }
+
+        pub(crate) fn end_capture_instantiate(&self) -> Result<RawGraphExec, CudaError> {
+            let mut graph: *mut c_void = core::ptr::null_mut();
+            // SAFETY: `self.ptr` is actively capturing; `graph` receives the captured `cudaGraph_t`.
+            let end_code = unsafe { cudaStreamEndCapture(self.ptr.as_ptr(), &mut graph) };
+            check(end_code, "cudaStreamEndCapture")?;
+            let mut exec: *mut c_void = core::ptr::null_mut();
+            // SAFETY: `graph` is a valid captured `cudaGraph_t`; instantiate then release `graph`.
+            let inst_code = unsafe { cudaGraphInstantiateWithFlags(&mut exec, graph, 0) };
+            // SAFETY: `graph` is always destroyed after instantiation attempt to avoid leaks.
+            unsafe {
+                let _ = cudaGraphDestroy(graph);
+            }
+            check(inst_code, "cudaGraphInstantiateWithFlags")?;
+            let ptr = NonNull::new(exec)
+                .ok_or_else(|| CudaError::new(-1, "cudaGraphInstantiateWithFlags returned null"))?;
+            Ok(RawGraphExec { ptr })
+        }
     }
 
     impl Drop for RawStream {
         fn drop(&mut self) {
             // SAFETY: `self.ptr` was created by `cudaStreamCreateWithFlags` and is destroyed once.
             let _ = unsafe { cudaStreamDestroy(self.ptr.as_ptr()) };
+        }
+    }
+
+    pub(crate) struct RawGraphExec {
+        ptr: NonNull<c_void>,
+    }
+
+    // SAFETY: `cudaGraphExec_t` can be moved between threads and launched onto streams sequentially.
+    unsafe impl Send for RawGraphExec {}
+    // SAFETY: Launching a captured graph is synchronized by the owning slot's typestate lifecycle.
+    unsafe impl Sync for RawGraphExec {}
+
+    impl RawGraphExec {
+        pub(crate) fn launch(&self, stream: &RawStream) -> Result<(), CudaError> {
+            // SAFETY: `self.ptr` is a live `cudaGraphExec_t` and `stream` is a live CUDA stream.
+            let code = unsafe { cudaGraphLaunch(self.ptr.as_ptr(), stream.as_raw()) };
+            check(code, "cudaGraphLaunch")
+        }
+    }
+
+    impl Drop for RawGraphExec {
+        fn drop(&mut self) {
+            // SAFETY: `self.ptr` was instantiated by `cudaGraphInstantiateWithFlags` and freed once.
+            let _ = unsafe { cudaGraphExecDestroy(self.ptr.as_ptr()) };
         }
     }
 
@@ -133,10 +237,8 @@ mod backend {
             // SAFETY: `raw` is a valid stack pointer to receive the newly created event handle.
             let code = unsafe { cudaEventCreateWithFlags(&mut raw, CUDA_EVENT_DISABLE_TIMING) };
             check(code, "cudaEventCreateWithFlags")?;
-            let ptr = NonNull::new(raw).ok_or(CudaError {
-                code: -1,
-                context: "cudaEventCreateWithFlags returned null",
-            })?;
+            let ptr = NonNull::new(raw)
+                .ok_or_else(|| CudaError::new(-1, "cudaEventCreateWithFlags returned null"))?;
             Ok(Self { ptr })
         }
 
@@ -180,18 +282,13 @@ mod backend {
         pub(crate) fn new_zeroed(len: usize, dtype: SampleDtype) -> Result<Self, CudaError> {
             let bytes = len
                 .checked_mul(dtype.byte_size())
-                .ok_or(CudaError {
-                    code: -1,
-                    context: "pinned buffer byte size overflow",
-                })?;
+                .ok_or_else(|| CudaError::new(-1, "pinned buffer byte size overflow"))?;
             let mut raw: *mut c_void = core::ptr::null_mut();
             // SAFETY: `raw` receives a page-locked allocation of `bytes` bytes from CUDA runtime.
             let code = unsafe { cudaHostAlloc(&mut raw, bytes.max(4), CUDA_HOST_ALLOC_DEFAULT) };
             check(code, "cudaHostAlloc")?;
-            let ptr = NonNull::new(raw.cast::<u8>()).ok_or(CudaError {
-                code: -1,
-                context: "cudaHostAlloc returned null",
-            })?;
+            let ptr = NonNull::new(raw.cast::<u8>())
+                .ok_or_else(|| CudaError::new(-1, "cudaHostAlloc returned null"))?;
             // SAFETY: `ptr` is newly allocated and exclusively owned; zero-initializing `bytes` is valid.
             unsafe { core::ptr::write_bytes(ptr.as_ptr(), 0, bytes) };
             Ok(Self { ptr, len, dtype })
@@ -262,18 +359,13 @@ mod backend {
         pub(crate) fn new(len: usize, dtype: SampleDtype) -> Result<Self, CudaError> {
             let bytes = len
                 .checked_mul(dtype.byte_size())
-                .ok_or(CudaError {
-                    code: -1,
-                    context: "device buffer byte size overflow",
-                })?;
+                .ok_or_else(|| CudaError::new(-1, "device buffer byte size overflow"))?;
             let mut raw: *mut c_void = core::ptr::null_mut();
             // SAFETY: `raw` receives a device allocation of `bytes` bytes from `cudaMalloc`.
             let code = unsafe { cudaMalloc(&mut raw, bytes.max(4)) };
             check(code, "cudaMalloc")?;
-            let ptr = NonNull::new(raw).ok_or(CudaError {
-                code: -1,
-                context: "cudaMalloc returned null",
-            })?;
+            let ptr = NonNull::new(raw)
+                .ok_or_else(|| CudaError::new(-1, "cudaMalloc returned null"))?;
             Ok(Self { ptr, len, dtype })
         }
 
@@ -351,6 +443,14 @@ mod backend {
 
     static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
 
+    pub(crate) fn query_gpu_memory_info() -> Result<GpuMemoryInfo, CudaError> {
+        // Report synthetic 24 GiB mock GPU VRAM for CPU-only CI verification.
+        Ok(GpuMemoryInfo {
+            free_bytes: 20 * 1024 * 1024 * 1024,
+            total_bytes: 24 * 1024 * 1024 * 1024,
+        })
+    }
+
     pub(crate) struct RawStream {
         id: u64,
     }
@@ -368,6 +468,28 @@ mod backend {
 
         pub(crate) fn synchronize(&self) -> Result<(), CudaError> {
             Ok(())
+        }
+
+        pub(crate) fn begin_capture(&self) -> Result<(), CudaError> {
+            Ok(())
+        }
+
+        pub(crate) fn end_capture_instantiate(&self) -> Result<RawGraphExec, CudaError> {
+            Ok(RawGraphExec { captured: true })
+        }
+    }
+
+    pub(crate) struct RawGraphExec {
+        captured: bool,
+    }
+
+    impl RawGraphExec {
+        pub(crate) fn launch(&self, _stream: &RawStream) -> Result<(), CudaError> {
+            if self.captured {
+                Ok(())
+            } else {
+                Err(CudaError::new(-1, "mock graph not captured"))
+            }
         }
     }
 
@@ -412,7 +534,9 @@ mod backend {
 
     impl RawPinnedBuffer {
         pub(crate) fn new_zeroed(len: usize, dtype: SampleDtype) -> Result<Self, CudaError> {
-            let bytes = len * dtype.byte_size();
+            let bytes = len
+                .checked_mul(dtype.byte_size())
+                .ok_or_else(|| CudaError::new(-1, "mock pinned buffer byte size overflow"))?;
             let words = bytes.div_ceil(4).max(1);
             Ok(Self {
                 data: UnsafeCell::new(vec![0_u32; words].into_boxed_slice()),
@@ -468,7 +592,9 @@ mod backend {
 
     impl RawDeviceBuffer {
         pub(crate) fn new(len: usize, dtype: SampleDtype) -> Result<Self, CudaError> {
-            let bytes = len * dtype.byte_size();
+            let bytes = len
+                .checked_mul(dtype.byte_size())
+                .ok_or_else(|| CudaError::new(-1, "mock device buffer byte size overflow"))?;
             let words = bytes.div_ceil(4).max(1);
             Ok(Self {
                 data: UnsafeCell::new(vec![0_u32; words].into_boxed_slice()),
@@ -477,9 +603,10 @@ mod backend {
         }
 
         pub(crate) fn as_void_ptr(&self) -> *mut c_void {
-            // SAFETY: Caller holds `ExclusiveSlotLease` on `SlotStorage`, so accessing the
-            // underlying slice base pointer does not alias any live Rust reference.
-            unsafe { (&mut *self.data.get()).as_mut_ptr().cast::<c_void>() }
+            // SAFETY: Caller holds `ExclusiveSlotLease` on `SlotStorage`; dereferencing raw
+            // `UnsafeCell` pointer directly without creating an intermediate `&mut` preserves
+            // Miri Stacked Borrows provenance for downstream slice reconstruction.
+            unsafe { (*self.data.get()).as_mut_ptr().cast::<c_void>() }
         }
 
         pub(crate) fn len(&self) -> usize {
@@ -521,7 +648,12 @@ mod backend {
 #[cfg(not(any(feature = "cuda-trt", feature = "mock-gpu")))]
 compile_error!("zeph-iq requires either feature `mock-gpu` or feature `cuda-trt` to be enabled.");
 
-pub(crate) use backend::{RawEvent, RawStream};
+pub(crate) use backend::{RawEvent, RawGraphExec, RawStream};
+
+/// Query free and total GPU device memory (`cudaMemGetInfo`, or synthetic 24 GiB in `mock-gpu`).
+pub fn query_gpu_memory_info() -> Result<GpuMemoryInfo, CudaError> {
+    backend::query_gpu_memory_info()
+}
 
 /// Backing pinned-host and GPU-device allocations for a single pipeline slot.
 ///

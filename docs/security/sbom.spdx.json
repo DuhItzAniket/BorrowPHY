@@ -1,0 +1,57 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "BorrowPHY-SBOM",
+  "documentNamespace": "https://github.com/DuhItzAniket/BorrowPHY/spdx/v3.0.0",
+  "creationInfo": {
+    "created": "2026-12-17T16:52:11Z",
+    "creators": [
+      "Tool: BorrowPHY-security_audit.py"
+    ]
+  },
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-zeph-iq",
+      "name": "zeph-iq",
+      "versionInfo": "3.0.0",
+      "licenseConcluded": "Apache-2.0",
+      "supplier": "Person: Aniket Kumar",
+      "downloadLocation": "https://github.com/DuhItzAniket/BorrowPHY",
+      "filesAnalyzed": false,
+      "comment": "Zero external third-party crates.io dependencies (0 external Rust CVEs)."
+    },
+    {
+      "SPDXID": "SPDXRef-clasp-rx",
+      "name": "clasp-rx",
+      "versionInfo": "3.0.0",
+      "licenseConcluded": "Apache-2.0",
+      "supplier": "Person: Aniket Kumar",
+      "downloadLocation": "https://github.com/DuhItzAniket/BorrowPHY",
+      "filesAnalyzed": false,
+      "comment": "Zero external third-party crates.io dependencies (0 external Rust CVEs)."
+    },
+    {
+      "SPDXID": "SPDXRef-borrow-phy-core",
+      "name": "borrow-phy-core",
+      "versionInfo": "3.0.0",
+      "licenseConcluded": "Apache-2.0",
+      "supplier": "Person: Aniket Kumar",
+      "downloadLocation": "https://github.com/DuhItzAniket/BorrowPHY",
+      "filesAnalyzed": false,
+      "comment": "Zero external third-party crates.io dependencies (0 external Rust CVEs)."
+    },
+    {
+      "SPDXID": "SPDXRef-borrow-phy-bench",
+      "name": "borrow-phy-bench",
+      "versionInfo": "3.0.0",
+      "licenseConcluded": "Apache-2.0",
+      "supplier": "Person: Aniket Kumar",
+      "downloadLocation": "https://github.com/DuhItzAniket/BorrowPHY",
+      "filesAnalyzed": false,
+      "comment": "Zero external third-party crates.io dependencies (0 external Rust CVEs)."
+    }
+  ],
+  "externalRustDependencies": [],
+  "knownVulnerabilities": 0
+}

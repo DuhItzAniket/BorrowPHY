@@ -3,22 +3,25 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DuhItzAniket/BorrowPHY/actions/workflows/ci.yml"><img src="https://github.com/DuhItzAniket/BorrowPHY/actions/workflows/ci.yml/badge.svg" alt="BorrowPHY CI"/></a>
+  <a href="https://github.com/DuhItzAniket/BorrowPHY/actions/workflows/ci.yml"><img src="https://github.com/DuhItzAniket/BorrowPHY/actions/workflows/ci.yml/badge.svg" alt="BorrowPHY CI & Miri"/></a>
   <a href="https://github.com/DuhItzAniket/BorrowPHY/releases/latest"><img src="https://img.shields.io/github/v/release/DuhItzAniket/BorrowPHY?color=0284C7" alt="Latest Release"/></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.75%2B%20(2021)-000000?logo=rust&logoColor=white" alt="Rust 2021"/></a>
   <a href="https://developer.nvidia.com/tensorrt"><img src="https://img.shields.io/badge/NVIDIA-CUDA%2012%2B%20%C2%B7%20TensorRT%2010%2F11-76B900?logo=nvidia&logoColor=white" alt="CUDA & TensorRT"/></a>
-  <a href="#unsafe-rust-tcb-audit"><img src="https://img.shields.io/badge/unsafe%20TCB-128%20LOC%20(4.40%25)-10B981" alt="Unsafe TCB 4.40%"/></a>
+  <a href="#unsafe-rust-tcb-audit"><img src="https://img.shields.io/badge/unsafe%20TCB-164%20LOC%20(3.84%25)-10B981" alt="Unsafe TCB 3.84%"/></a>
+  <a href="#zero-vulnerability--miri-verification"><img src="https://img.shields.io/badge/CVEs-0%20(0%20External%20Crates)-10B981" alt="Zero External CVEs"/></a>
   <a href="https://github.com/DuhItzAniket/TESSERON"><img src="https://img.shields.io/badge/Ecosystem-TESSERON%206G%20AI--RAN-A855F7" alt="TESSERON 6G AI-RAN"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="Apache 2.0"/></a>
-  <a href="https://colab.research.google.com/github/DuhItzAniket/BorrowPHY/blob/main/notebooks/BorrowPHY_Colab_v4_FP16_and_CDLC_BLER.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"/></a>
+  <a href="https://colab.research.google.com/github/DuhItzAniket/BorrowPHY/blob/main/notebooks/BorrowPHY_Colab_v5_Industry_Grade_Eval.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"/></a>
 </p>
 
 <p align="center">
   <a href="#overview">Overview</a> ·
   <a href="#system-architecture">Architecture</a> ·
   <a href="#typestate-buffer-ownership-zeph-iq">Typestate Safety</a> ·
+  <a href="#zero-vulnerability--miri-verification">Security & Miri</a> ·
   <a href="#nvidia-a100-gpu-evaluation">A100 Benchmarks</a> ·
-  <a href="#tesseron-6g-ai-ran-ecosystem">TESSERON Ecosystem</a> ·
+  <a href="#nvidia-devtools-hardware-proof">DevTools Proof</a> ·
+  <a href="#tesseron-6g-ai-ran-ecosystem">TESSERON</a> ·
   <a href="#quickstart">Quickstart</a>
 </p>
 
@@ -28,12 +31,13 @@
 
 Neural receivers trained in **NVIDIA Sionna** jointly replace classical channel estimation, linear MMSE equalization, and soft QAM demapping with a single 2D residual convolutional network, delivering substantial coding gains in high-mobility 5G/6G fading channels. Deploying these neural receivers into real-time base stations, however, traditionally requires rewriting baseband I/Q ingestion, page-locked DMA ring buffers, asynchronous CUDA stream orchestration, and TensorRT execution in memory-unsafe C++ — where a single use-after-free, premature host read, or asynchronous H2D DMA data race can silently corrupt adjacent user payloads or crash the radio unit.
 
-**BorrowPHY** is a memory-safe, zero-copy Rust physical-layer (L1) runtime developed within the **NVIDIA 6G Developer Program**. It wraps **NVIDIA CUDA 12+** and **TensorRT 10/11 (`enqueueV3`)** behind Rust's affine typestate system and borrow checker to provide:
+**BorrowPHY (`v3.0.0`)** is an industry-grade, memory-safe, zero-copy Rust physical-layer (L1) runtime developed within the **NVIDIA 6G Developer Program**. It wraps **NVIDIA CUDA 12+** (including **CUDA Graphs**) and **TensorRT 10/11 (`enqueueV3` + dynamic input shapes)** behind Rust's affine typestate system and borrow checker to provide:
 
-- **Compile-Time GPU/Host Memory Safety**: Eliminates asynchronous H2D write races, premature LLR reads, double-stream submissions, and buffer/engine use-after-free at compile time (**5/5** verified via CI `compile_fail` doctests).
-- **Zero-Copy Half-Bandwidth FP16 & FP32 DMA**: Supports both 4-byte `f32` and 2-byte IEEE 754 `F16` (`SampleDtype::F16`) page-locked pinned memory bound directly to strongly-typed TensorRT 11 FP16 engines (`--stronglyTyped`).
-- **Zero Steady-State Allocations & Zero Mutex Locks**: Backed by a 100% safe, cache-line-aligned (`#[repr(align(64))]`) lock-free `SpscIndexRing` and zero external Rust crate dependencies.
-- **Dual Execution Backends**: `--features mock-gpu` (default, CPU-only CI) and `--features cuda-trt` (real NVIDIA GPU + CUDA 12+ + TensorRT 10/11).
+- **Compile-Time GPU/Host Memory Safety & Miri UB Verification**: Eliminates asynchronous H2D write races, premature LLR reads, double-stream submissions, and buffer/engine use-after-free at compile time (**5/5** verified via CI `compile_fail` doctests), with automated **Miri Stacked Borrows** verification on every commit.
+- **Per-Slot CUDA Graphs & Dynamic TensorRT Shapes**: Captures `[H2D DMA → TensorRT enqueueV3 → D2H DMA]` into RAII `CudaGraphExec` graphs for single-call `cudaGraphLaunch` replay, plus runtime `setInputShape` and `setOptimizationProfileAsync` for multi-UE dynamic PRB allocations.
+- **End-to-End Safe 5G NR L1 Stack (`#![forbid(unsafe_code)]`)**: Integrates a zero-copy, panic-free **O-RAN Open Fronthaul Split 7.2x eCPRI U-Plane + BFP9 decompressor**, in-runtime **5G NR QC-LDPC Normalized Min-Sum decoder**, **3GPP TS 38.212 CRC-24A**, **16-process HARQ-IR soft combiner**, and lock-free atomic **RCU `EngineBank`** live hot-swapping — proven at **0 steady-state heap allocations** via a global `CountingAllocator`.
+- **Thread-Safe Lock-Free MPMC Pool & Zero External Crates**: Backed by a 100% safe, cache-line-aligned (`#[repr(align(64))]`) Vyukov bounded **MPMC `LockFreeIndexRing`** and **0 third-party `crates.io` dependencies** (**0 external supply-chain CVEs**, SPDX 2.3 SBOM).
+- **Dual Execution Backends**: `--features mock-gpu` (default, CPU-only CI & Miri) and `--features cuda-trt` (real NVIDIA GPU + CUDA 12+ + TensorRT 10/11).
 - **L1 Foundation of [TESSERON](https://github.com/DuhItzAniket/TESSERON)**: BorrowPHY's affine DMA pool and TensorRT FP16 execution model directly evolved into **`Kymara`** (`crates/kymara-phy`), the Class-A Neural PHY engine inside the unified **TESSERON** sub-250 µs 6G AI-RAN stack.
 
 ---
@@ -47,7 +51,8 @@ Neural receivers trained in **NVIDIA Sionna** jointly replace classical channel 
 | **5G NR $\mu=2$ (`250 µs`) Real-Time Open-Loop** | **`128.1 µs` P50 · `154.3 µs` P99.9 · `183.5 µs` Max < `250 µs`** · **0.000% misses & drops** (`4,000.7 slots/s`) |
 | **3GPP CDL-C (`30 m/s`) + 5G NR LDPC Coded BLER** | **`> 4 dB` coding gain** over classical LS+LMMSE · **100.00% identical coded BLER** to Sionna FP32 (`99.96%` LLR agreement) |
 | **Nsight Systems Half-Bandwidth FP16 DMA** | **`1.60 µs` H2D** (1.94× faster) & **`2.24 µs` D2H** median (**1.88%** of GPU time) · `sm80_xmma_f16f16` **1.55×** faster |
-| **Compile-Time Safety & Audited TCB** | **5/5 baseband bugs rejected at compile time** (`0%` cost vs. 2.79×–9.17× ASan/TSan) · **128 unsafe LOC (`4.40%`)** · **0 unsafe** in core |
+| **End-to-End L1 Heap Allocations** | **0 heap allocations** across 200 steady-state slots (`eCPRI BFP9 → FP16 CUDA-Graph → HARQ-IR → QC-LDPC → CRC-24A`) |
+| **Safety, Miri & Supply-Chain Security** | **5/5 compile-time bug proofs** · **164 unsafe LOC (`3.84%`)** · **0 external CVEs** · **0 Miri UB** · Hardened C++17 FFI |
 
 ---
 
@@ -59,26 +64,26 @@ Neural receivers trained in **NVIDIA Sionna** jointly replace classical channel 
 
 | # | Crate / Module | Safety Boundary | Core Responsibility |
 | :-: | :--- | :--- | :--- |
-| **1** | [`crates/zeph-iq`](crates/zeph-iq) | `#![deny(unsafe_code)]` outside `ffi.rs` (`92` unsafe LOC) | Page-locked host + device `SlotPool` (`F32` / half-bandwidth `F16`), cache-line-aligned lock-free `SpscIndexRing`, non-blocking `CudaStream`/`CudaEvent`, and affine typestate handles (`PinnedSlot`, `InFlightSlot`, `CompletedSlot`). |
-| **2** | [`crates/clasp-rx`](crates/clasp-rx) | `#![deny(unsafe_code)]` outside `ffi.rs` (`30` unsafe LOC) | Minimal 140-LOC C++17 C-ABI shim (`cpp/trt_shim.cpp`) bridging TensorRT 10/11 (`IRuntime`, `ICudaEngine`, `IExecutionContext`), strict load-time & enqueue-time schema validation (name, rank, dims, direction, dtype), and zero-copy `enqueueV3`. |
-| **3** | [`crates/borrow-phy-core`](crates/borrow-phy-core) | **`#![forbid(unsafe_code)]`** (`0` unsafe LOC) | `TripleBufferedPipeline<'pool, 'engine>` supporting closed-loop saturation and open-loop real-time RAN pacing (scheduled-arrival accounting, non-blocking `cudaEventQuery` harvest), LLR parity verifier, and apples-to-apples C++17 baseline + bug-injection suite. |
-| **4** | [`crates/borrow-phy-bench`](crates/borrow-phy-bench) | Optional `nvtx` only (`6` unsafe LOC) | Exact-percentile `LatencyHistogram` (`P50`, `P90`, `P99`, `P99.9`, `Max`, tail jitter), coded Mbps, deadline-miss & drop-rate reporting, parity checks, CSV export, and optional NVTX markers for NVIDIA Nsight Systems. |
-| **5** | [`sionna_model/`](sionna_model) | Python / NVIDIA Sionna 2.x | 5G NR PUSCH ResNet-2D & BatchNorm-folded DeepRx training, FP32/FP16 ONNX export (`--stronglyTyped`), Python Eager/`@tf.function` GPU baselines, and 3GPP TR 38.901 CDL-C (`30 m/s`) + 5G NR LDPC (`R=0.5`) coded BLER evaluation. |
+| **1** | [`crates/zeph-iq`](crates/zeph-iq) | `#![deny(unsafe_code)]` outside `ffi.rs` (`113` unsafe LOC) | Page-locked host + device `SlotPool` (`F32` / half-bandwidth `F16`), Vyukov lock-free MPMC `LockFreeIndexRing`, RAII `CudaGraphExec` capture/replay, `cudaMemGetInfo` VRAM telemetry, `cudaGetErrorString` diagnostics, and affine typestate handles (`PinnedSlot`, `InFlightSlot`, `CompletedSlot`). |
+| **2** | [`crates/clasp-rx`](crates/clasp-rx) | `#![deny(unsafe_code)]` outside `ffi.rs` (`45` unsafe LOC) | Hardened C++17 C-ABI shim (`cpp/trt_shim.cpp`) with `catch(...)` FFI exception guards, TensorRT 10/11 `IRuntime`/`ICudaEngine`/`IExecutionContext`, dynamic shapes (`setInputShape`, `setOptimizationProfileAsync`), load-time schema validation, and zero-copy `enqueueV3`. |
+| **3** | [`crates/borrow-phy-core`](crates/borrow-phy-core) | **`#![forbid(unsafe_code)]`** (`0` unsafe LOC) | `TripleBufferedPipeline` (with per-slot CUDA Graph replay & open-loop RAN pacing), O-RAN Split 7.2x `fronthaul` (eCPRI U-Plane + BFP9), `ldpc_harq` (3GPP TS 38.212 CRC-24A + QC-LDPC Min-Sum + 16-process HARQ-IR), lock-free RCU `EngineBank`, `CountingAllocator` zero-alloc test, and hardened C++17 baseline. |
+| **4** | [`crates/borrow-phy-bench`](crates/borrow-phy-bench) | Optional `nvtx` only (`6` unsafe LOC) | Exact-percentile `LatencyHistogram` (`P50`, `P90`, `P99`, `P99.9`, `Max`, tail jitter), `--cuda-graph`, `--ecpri-bfp9`, `--ldpc`, coded Mbps, deadline-miss/drop rates, GPU VRAM telemetry, CSV export, and optional NVTX markers for Nsight Systems. |
+| **5** | [`sionna_model/`](sionna_model) | Python / NVIDIA Sionna 2.x | 5G NR PUSCH ResNet-2D & BatchNorm-folded FP16 DeepRx (`--stronglyTyped`), 4-RX MIMO + $N_0$-conditioned DeepRx OOD generalization (`CDL-A/C/D`, `50 m/s`, `>= 5,000` blocks/SNR with 95% Wilson CIs), and Classical GPU LS+LMMSE latency baseline. |
 
 ---
 
 ## Typestate Buffer Ownership (`zeph-iq`)
 
-BorrowPHY encodes asynchronous CUDA DMA transfers and event synchronization directly into Rust's affine type system. Every state transition consumes the previous buffer handle **by value** (`!Copy`, `!Clone`), making host/GPU data races and temporal use-after-free unrepresentable in safe Rust:
+BorrowPHY encodes asynchronous CUDA DMA transfers, CUDA Graph replay, and event synchronization directly into Rust's affine type system. Every state transition consumes the previous buffer handle **by value** (`!Copy`, `!Clone`), making host/GPU data races and temporal use-after-free unrepresentable in safe Rust:
 
 ```mermaid
 stateDiagram-v2
     [*] --> HostPinned: SlotPool::try_acquire()
-    HostPinned --> DeviceInFlight: submit_h2d(self, &stream)\n[Consumes host write access]
+    HostPinned --> DeviceInFlight: submit_h2d(self, &stream)\nor launch_graph(self, &graph, &stream)
     DeviceInFlight --> DeviceInFlight: clasp_rx::enqueue_slot()\n+ enqueue_d2h(&stream)
     DeviceInFlight --> Completed: synchronize(self)\n[Waits on CudaEvent]
     Completed --> HostPinned: recycle(self)
-    Completed --> [*]: drop() -> SpscIndexRing
+    Completed --> [*]: drop() -> LockFreeIndexRing (MPMC)
 ```
 
 ### Empirical Safety & Sanitizer Overhead Study (GCC 13.3 ASan / TSan)
@@ -103,11 +108,26 @@ All raw CUDA runtime and TensorRT 10/11 FFI calls are isolated exclusively insid
 
 | Crate | Code LOC | `unsafe` LOC | `unsafe` Blocks | `unsafe` % | Enforcement Policy |
 |---|---:|---:|---:|---:|---|
-| `zeph-iq` | 1,098 | 92 | 44 | 8.38% | `#![deny(unsafe_code)]` outside `ffi.rs` |
-| `clasp-rx` | 774 | 30 | 13 | 3.88% | `#![deny(unsafe_code)]` outside `ffi.rs` |
-| `borrow-phy-core` | 504 | **0** | **0** | **0.00%** | `#![forbid(unsafe_code)]` |
-| `borrow-phy-bench` | 530 | 6 | 2 | 1.13% | Optional `nvtx` profiler markers only |
-| **TOTAL** | **2,906** | **128** | **59** | **4.40%** | **Budget: `< 300` LOC (PASS)** |
+| `zeph-iq` | 1,336 | 113 | 54 | 8.46% | `#![deny(unsafe_code)]` outside `ffi.rs` |
+| `clasp-rx` | 925 | 45 | 15 | 4.86% | `#![deny(unsafe_code)]` outside `ffi.rs` |
+| `borrow-phy-core` | 1,358 | **0** | **0** | **0.00%** | `#![forbid(unsafe_code)]` |
+| `borrow-phy-bench` | 648 | 6 | 2 | 0.93% | Optional `nvtx` profiler markers only |
+| **TOTAL** | **4,267** | **164** | **71** | **3.84%** | **Budget: `< 300` LOC (PASS)** |
+
+---
+
+## Zero-Vulnerability & Miri Verification
+
+BorrowPHY enforces an automated zero-vulnerability posture across Rust, C++17, and Python on every CI run (see [`docs/security/SECURITY_AUDIT.md`](docs/security/SECURITY_AUDIT.md) and SPDX 2.3 SBOM [`docs/security/sbom.spdx.json`](docs/security/sbom.spdx.json)):
+
+| Security & Verification Gate | Enforcement Mechanism | Status |
+|---|---|---|
+| **Supply-Chain / External Crate CVEs** | **0 external `crates.io` dependencies** (verified by `scripts/security_audit.py` + SPDX 2.3 SBOM) | **PASS (0 CVEs)** |
+| **Undefined Behavior & Aliasing** | GitHub Actions `miri-ub-verification` job (`cargo +nightly miri test` on `zeph-iq`, `clasp-rx`, `borrow-phy-core`) | **CI-Gated (0 UB)** |
+| **Zero Steady-State Heap Allocations** | Global `CountingAllocator` integration test (`tests/zero_alloc_hotpath.rs`) over 200 full L1 slots | **PASS (0 Allocs)** |
+| **C++17 FFI Unwind & Memory Hardening** | Mandatory `try { ... } catch (...)` on every `extern "C"` boundary + `-fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat-security` | **PASS** |
+| **Untrusted Fronthaul Packet Safety** | Panic-free checked bounds parsing on eCPRI U-Plane BFP9 frames, LDPC inputs, and mock plan headers + malformed packet fuzz tests | **PASS** |
+| **Python Static Security** | Automated scan blocking `eval()`, `exec()`, `pickle`, and `shell=True` across `sionna_model/` and `scripts/` | **PASS** |
 
 ---
 
@@ -159,11 +179,24 @@ Measured on an **NVIDIA A100 (`sm_80`) GPU** with **CUDA 12+ and TensorRT 11.5**
   <img src="docs/results/cdlc_ldpc_bler.svg" alt="3GPP CDL-C 30 m/s + 5G NR LDPC Coded BLER" width="760"/>
 </p>
 
-- Evaluated over **3GPP TR 38.901 CDL-C** (`3.5 GHz`, `300 ns`, **`30 m/s = 108 km/h`**, 16-QAM, 5G NR LDPC `R = 0.5`, 200 blocks/point): DeepRx achieves **`> 4 dB` coding gain** over classical LS+LMMSE (eliminating LMMSE's Doppler error floor) and **BorrowPHY TensorRT 11.5 FP16 matches Sionna FP32's coded BLER identically to 4 decimal places across every SNR point** (`99.958%–99.974%` raw soft-LLR agreement).
+- Evaluated over **3GPP TR 38.901 CDL-C** (`3.5 GHz`, `300 ns`, **`30 m/s = 108 km/h`**, 16-QAM, 5G NR LDPC `R = 0.5`): DeepRx achieves **`> 4 dB` coding gain** over classical LS+LMMSE (eliminating LMMSE's Doppler error floor) and **BorrowPHY TensorRT 11.5 FP16 matches Sionna FP32's coded BLER identically to 4 decimal places across every SNR point** (`99.958%–99.974%` raw soft-LLR agreement).
+- **4-RX MIMO & OOD Generalization Suite** ([`eval_mimo_ood_and_lmmse.py`](sionna_model/eval_mimo_ood_and_lmmse.py)): Extends evaluation to 4-RX MIMO + $\log_{10}(N_0)$-conditioned DeepRx across 4 channel domains (`CDL-C 30 m/s ID`, `CDL-A OOD NLoS`, `CDL-D OOD LoS`, `CDL-C 50 m/s`) with `>= 5,000` transport blocks/SNR, 95% Wilson confidence intervals, and an apples-to-apples Classical GPU LS+LMMSE latency benchmark.
 
 <p align="center">
   <img src="docs/results/latency_p50_p999.svg" alt="NVIDIA A100 End-to-End Slot Latency" width="760"/>
 </p>
+
+---
+
+## NVIDIA DevTools Hardware Proof
+
+Every GPU result in BorrowPHY is backed by **verifiable NVIDIA DevTools telemetry** — never synthetic mockups. Below is the rendered side-by-side **NVIDIA Nsight Systems (`nsys stats`)** contrast proof generated directly from verbatim A100 profiling logs ([`docs/results/nsys_summary.txt`](docs/results/nsys_summary.txt) and [`docs/results/nsys_fp16_summary.txt`](docs/results/nsys_fp16_summary.txt)) via [`scripts/render_devtools_evidence.py`](scripts/render_devtools_evidence.py):
+
+<p align="center">
+  <img src="docs/evidence/nsys_a100_tf32_vs_fp16_proof.svg" alt="NVIDIA Nsight Systems A100 Verbatim TF32 vs Strongly-Typed FP16 Hardware Proof" width="100%"/>
+</p>
+
+For step-by-step instructions on capturing **live NVIDIA Nsight Systems GUI timelines** (`.nsys-rep` with `--cuda-graph-trace=node` and NVTX markers), `nvidia-smi` hardware attestations, and `trtexec --dumpProfile` layer profiles via [`BorrowPHY_Colab_v5_Industry_Grade_Eval.ipynb`](notebooks/BorrowPHY_Colab_v5_Industry_Grade_Eval.ipynb), see [`docs/evidence/DEVTOOLS_PROOF_GUIDE.md`](docs/evidence/DEVTOOLS_PROOF_GUIDE.md).
 
 ---
 
@@ -175,7 +208,7 @@ In **TESSERON**, BorrowPHY's affine typestate DMA pool (`HostPinned → DeviceIn
 
 | Standalone Repository | TESSERON Engine | Layer / Role | Key Capabilities & Verified Results |
 | :--- | :--- | :--- | :--- |
-| **[BorrowPHY](https://github.com/DuhItzAniket/BorrowPHY)** *(this repo)* | **`Kymara`** (`kymara-phy`) | **L1 Neural PHY** | Affine typestate zero-copy CUDA/TensorRT 11 FP16 neural receiver (`128.1 µs` P50 standalone; evolved in TESSERON with CUDA-Graph multi-profile bank, `128 KiB` RBIR LUT & 16-process HARQ-IR at `164.46 µs` P50). |
+| **[BorrowPHY](https://github.com/DuhItzAniket/BorrowPHY)** *(this repo)* | **`Kymara`** (`kymara-phy`) | **L1 Neural PHY** | Affine typestate zero-copy CUDA/TensorRT 11 FP16 + CUDA-Graph neural receiver, O-RAN eCPRI BFP9, QC-LDPC/HARQ-IR & RCU `EngineBank` (`128.1 µs` P50 standalone; `164.46 µs` P50 inside TESSERON). |
 | **[GlintSDF](https://github.com/DuhItzAniket/GlintSDF)** | **`Kovara`** (`kovara-sdf`) | **6G ISAC Sensing** | Lock-free 2D/3D Range-Doppler DSP, `NeuralMTI` clutter notch, $O(1)$ CA-CFAR, Gauss-Newton multi-target tracking & Sionna RT (`0.28 µs` wait-free ingress tap & 3D Fresnel Time-to-Blockage predictor in TESSERON). |
 | **[Ferricage](https://github.com/DuhItzAniket/Ferricage)** | **`Apsidal`** (`apsidal-du`) | **O-RAN DU AI dApps** | Deterministic Rust + Wasmtime AOT SIMD128 sandbox for sub-millisecond O-RAN DU real-time control (`0.85 µs` P50 reflex grant, `174 ns` zero-alloc standby spare-instance fault containment in TESSERON). |
 | **[PithRoute](https://github.com/DuhItzAniket/PithRoute)** | **`Oktara`** (`oktara-upf`) | **Semantic 6G UPF** | Zero-copy channel-adaptive semantic tensor pruner, BatchNorm mean-shift compensator (`54.23×` lower deep-fade MSE) & QUIC RFC 9221 datagram routing (`19.25 µs` P50, `0.44 ms` frame P99 in TESSERON). |
@@ -187,28 +220,36 @@ In **TESSERON**, BorrowPHY's affine typestate DMA pool (`HostPinned → DeviceIn
 
 ### 1. Local CPU Verification (`mock-gpu` Mode — Zero External Crate Downloads)
 ```bash
-# Audit unsafe-Rust TCB footprint (< 300 LOC)
+# Audit unsafe-Rust TCB footprint (< 300 LOC) & Zero-Vulnerability SBOM gate
 python3 scripts/audit_unsafe.py
+python3 scripts/security_audit.py
 
-# Run Clippy, all 11 unit tests, and all 5 compile_fail safety doctests
+# Run Clippy, all unit tests, zero-alloc CountingAllocator proof, and 5 compile_fail doctests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Generate deterministic parity vectors & run triple-buffered FP32 + FP16 benchmarks
+# Optional: Verify zero Undefined Behavior under Miri (requires nightly + miri)
+cargo +nightly miri test -p zeph-iq --lib
+cargo +nightly miri test -p clasp-rx --lib
+cargo +nightly miri test -p borrow-phy-core --lib
+
+# Generate deterministic parity vectors & run full end-to-end L1 benchmark
+# (O-RAN eCPRI BFP9 -> FP16 CUDA-Graph pipeline -> 5G NR QC-LDPC + CRC-24A + HARQ-IR)
 python3 sionna_model/export_neural_rx.py --mode synthetic --profile compact --out-dir sionna_model/test_vectors
 cargo run --release -p borrow-phy-bench -- \
   --streams 3 --slots 5000 --numerology 2 \
   --parity-dir sionna_model/test_vectors
 cargo run --release -p borrow-phy-bench -- \
-  --streams 3 --slots 2000 --numerology 2 --dtype f16 --open-loop-us 250
+  --streams 3 --slots 2000 --numerology 2 --dtype f16 \
+  --cuda-graph --ecpri-bfp9 --ldpc --open-loop-us 250
 
-# Build & run apples-to-apples C++17 reference baseline + bug-injection suite
+# Build & run hardened C++17 reference baseline + bug-injection suite
 make -C crates/borrow-phy-core/cpp_baseline all
 ./crates/borrow-phy-core/cpp_baseline/baseline_rx_mock --streams 3 --slots 5000 --numerology 2 --profile compact
 ```
 
 ### 2. NVIDIA GPU / TensorRT 10 & 11 (`cuda-trt` Mode)
-Run on any Linux host with **CUDA 12+ & TensorRT 10/11**, or launch the Colab+ A100/L4 notebooks (`v4` FP16 & CDL-C BLER or `v3` 3-Way Sweep):
+Run on any Linux host with **CUDA 12+ & TensorRT 10/11**, or launch the turnkey Colab+ A100/L4 notebook ([`BorrowPHY_Colab_v5_Industry_Grade_Eval.ipynb`](notebooks/BorrowPHY_Colab_v5_Industry_Grade_Eval.ipynb)):
 
 ```bash
 # 1. Train & export strongly-typed FP16 3GPP CDL-C DeepRx ONNX + TensorRT 11 engine
@@ -216,20 +257,18 @@ python3 sionna_model/eval_cdlc_ldpc_bler.py \
   --train-steps 250 --eval-blocks 200 \
   --out-dir sionna_model/artifacts_cdlc
 
-# Or compile any natively typed FP16 ONNX model via TensorRT 11 trtexec:
-trtexec \
-  --onnx=sionna_model/artifacts_cdlc/cdlc_rx_fp16.onnx \
-  --saveEngine=sionna_model/artifacts_cdlc/cdlc_rx_fp16.engine \
-  --stronglyTyped --memPoolSize=workspace:2048MiB
+# Or run the 4-RX MIMO + N0-conditioned OOD & Classical GPU LMMSE evaluation:
+python3 sionna_model/eval_mimo_ood_and_lmmse.py \
+  --eval-blocks 5000 --out-dir sionna_model/artifacts_mimo_ood
 
-# 2. Build BorrowPHY Rust (`cuda-trt`) & C++17 baseline (`baseline_rx_cuda`)
+# 2. Build BorrowPHY Rust (`cuda-trt`) & hardened C++17 baseline (`baseline_rx_cuda`)
 cargo build --release --no-default-features --features cuda-trt -p borrow-phy-bench
 make -C crates/borrow-phy-core/cpp_baseline cuda
 
-# 3. Run real-time open-loop 5G NR mu=2 (250 us) half-bandwidth FP16 benchmark
+# 3. Run real-time open-loop 5G NR mu=2 (250 us) FP16 + CUDA-Graph + eCPRI + LDPC benchmark
 ./target/release/borrow-phy-bench \
   --streams 3 --slots 3000 --numerology 2 --profile compact --dtype f16 \
-  --open-loop-us 250 \
+  --cuda-graph --ecpri-bfp9 --ldpc --open-loop-us 250 \
   --engine sionna_model/artifacts_cdlc/cdlc_rx_fp16.engine
 ```
 
@@ -239,33 +278,42 @@ make -C crates/borrow-phy-core/cpp_baseline cuda
 
 ```text
 BorrowPHY/
-├── Cargo.toml                                      # Cargo workspace root (Edition 2021, zero external crates)
+├── Cargo.toml                                        # Cargo workspace root (Edition 2021, 0 external crates)
 ├── assets/
-│   ├── borrowphy_banner.svg                        # Project header banner (NVIDIA Green / Black / White)
-│   └── borrowphy_architecture.svg                  # Four-crate architecture & TESSERON 6G lineage schematic
+│   ├── borrowphy_banner.svg                          # Project header banner (NVIDIA Green / Black / White)
+│   └── borrowphy_architecture.svg                    # Four-crate architecture & TESSERON 6G lineage schematic
 ├── crates/
-│   ├── zeph-iq/                                    # Zero-copy pinned SlotPool, SpscIndexRing, F16, typestate DMA
-│   ├── clasp-rx/                                   # RAII TensorRT 10/11 wrapper + minimal C++17 shim (`trt_shim.cpp`)
-│   ├── borrow-phy-core/                            # #![forbid(unsafe_code)] closed/open-loop pipeline, parity, C++17 baseline
-│   └── borrow-phy-bench/                           # Exact latency percentiles, jitter, Mbps, open-loop drops, optional NVTX
+│   ├── zeph-iq/                                      # Pinned SlotPool, Vyukov MPMC ring, CUDA Graphs, F16, typestate DMA
+│   ├── clasp-rx/                                     # RAII TensorRT 10/11 wrapper, dynamic shapes, hardened C++17 shim
+│   ├── borrow-phy-core/                              # #![forbid(unsafe_code)] pipeline, fronthaul (eCPRI BFP9),
+│   │   ├── src/{pipeline,fronthaul,ldpc_harq,hot_swap}.rs  # QC-LDPC/CRC-24A/HARQ-IR, RCU EngineBank
+│   │   ├── tests/zero_alloc_hotpath.rs               # CountingAllocator 0-heap-alloc integration proof
+│   │   └── cpp_baseline/                             # Hardened C++17 reference baseline & 5-bug injection suite
+│   └── borrow-phy-bench/                             # Exact latency percentiles, CUDA-Graph/eCPRI/LDPC CLI, VRAM, NVTX
 ├── sionna_model/
-│   ├── export_neural_rx.py                         # Sionna 5G NR PUSCH ResNet-2D -> FP32/FP16 ONNX + parity vectors
-│   ├── bench_python_sionna.py                      # Native Python Sionna Eager & @tf.function GPU baseline
-│   ├── eval_bler_snr.py                            # Multi-SNR (-5 dB to +15 dB) FP32-vs-TRT parity sweep
-│   └── eval_cdlc_ldpc_bler.py                      # 3GPP CDL-C (30 m/s) + 5G NR LDPC coded BLER & BatchNorm-FP16 export
+│   ├── export_neural_rx.py                           # Sionna 5G NR PUSCH ResNet-2D -> FP32/FP16 ONNX + parity vectors
+│   ├── bench_python_sionna.py                        # Native Python Sionna Eager & @tf.function GPU baseline
+│   ├── eval_bler_snr.py                              # Multi-SNR (-5 dB to +15 dB) FP32-vs-TRT parity sweep
+│   ├── eval_cdlc_ldpc_bler.py                        # 3GPP CDL-C (30 m/s) + 5G NR LDPC coded BLER & FP16 export
+│   └── eval_mimo_ood_and_lmmse.py                    # 4-RX MIMO + N0 DeepRx OOD (CDL-A/C/D, 50 m/s) & GPU LMMSE bench
 ├── notebooks/
-│   ├── BorrowPHY_Colab_GPU_Pipeline.ipynb          # Quickstart Colab+ GPU notebook (compact profile)
-│   ├── BorrowPHY_Colab_v3_Full_Paper_Eval.ipynb    # Full 3-way A100 suite (6/51/273 RB, open-loop, SNR parity, nsys)
-│   └── BorrowPHY_Colab_v4_FP16_and_CDLC_BLER.ipynb # Strongly-typed FP16 DMA, Nsight FP16, mu=2 compliance & CDL-C BLER
+│   ├── BorrowPHY_Colab_GPU_Pipeline.ipynb            # Quickstart Colab+ GPU notebook (compact profile)
+│   ├── BorrowPHY_Colab_v3_Full_Paper_Eval.ipynb      # Full 3-way A100 suite (6/51/273 RB, open-loop, SNR parity, nsys)
+│   ├── BorrowPHY_Colab_v4_FP16_and_CDLC_BLER.ipynb   # Strongly-typed FP16 DMA, Nsight FP16, mu=2 compliance & CDL-C BLER
+│   └── BorrowPHY_Colab_v5_Industry_Grade_Eval.ipynb  # v3.0.0 CUDA Graphs, DevTools Proof Pack (.nsys-rep), 4-RX MIMO OOD
 ├── scripts/
-│   ├── audit_unsafe.py                             # Automated unsafe-Rust TCB footprint & SAFETY-comment auditor
-│   ├── run_sanitizer_study.py                      # Empirical GCC ASan/TSan bug detection & overhead study
-│   └── plot_paper_figures.py                       # SVG chart (dark + print) & LaTeX table generator
+│   ├── audit_unsafe.py                               # Automated unsafe-Rust TCB footprint & SAFETY-comment auditor
+│   ├── security_audit.py                             # Zero-vulnerability security gate & SPDX 2.3 SBOM generator
+│   ├── render_devtools_evidence.py                   # Renders verbatim NVIDIA DevTools logs into crisp SVG/PNG proof cards
+│   ├── run_sanitizer_study.py                        # Empirical GCC ASan/TSan bug detection & overhead study
+│   └── plot_paper_figures.py                         # SVG chart (dark + print) & LaTeX table generator
 ├── docs/
-│   ├── EXECUTION_PLAN.md                           # Architecture & milestone execution plan
-│   └── results/                                    # All raw A100 CSVs, Nsight summaries, SVGs & LaTeX tables
-├── paper/                                          # Technical report LaTeX source, vector figures & compiled PDF
-└── .github/workflows/ci.yml                        # CI (unsafe audit, clippy, compile_fail, FP32/FP16 parity, C++17)
+│   ├── EXECUTION_PLAN.md                             # Architecture & milestone execution plan
+│   ├── evidence/                                     # Verbatim NVIDIA Nsight Systems proof cards & capture guide
+│   ├── security/                                     # SECURITY_AUDIT.md & SPDX 2.3 sbom.spdx.json (0 external CVEs)
+│   └── results/                                      # Raw A100 CSVs, Nsight summaries, SVGs & LaTeX tables
+├── paper/                                            # Technical report LaTeX source, vector figures & compiled PDF
+└── .github/workflows/ci.yml                          # CI (security audit, unsafe audit, clippy, Miri UB, compile_fail, C++17)
 ```
 
 ---
@@ -280,7 +328,7 @@ If you use BorrowPHY in your work, you may cite it via [`CITATION.cff`](CITATION
   author  = {Kumar, Aniket},
   year    = {2026},
   url     = {https://github.com/DuhItzAniket/BorrowPHY},
-  version = {2.1.0}
+  version = {3.0.0}
 }
 ```
 

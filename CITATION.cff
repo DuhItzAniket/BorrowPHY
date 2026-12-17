@@ -21,5 +21,7 @@ keywords:
   - Memory Safety
   - LDPC
   - TESSERON
-version: "2.1.0"
-date-released: "2026-12-13"
+  - CUDA Graphs
+  - O-RAN Split 7.2x
+version: "3.0.0"
+date-released: "2026-12-17"

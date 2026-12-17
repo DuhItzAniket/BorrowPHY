@@ -87,15 +87,15 @@ pub mod ring;
 pub mod slot;
 pub mod stream;
 
-pub use ffi::CudaError;
+pub use ffi::{query_gpu_memory_info, CudaError, GpuMemoryInfo};
 pub use grid::{Complex32, OfdmGridShape, SampleDtype, F16};
 pub use pool::SlotPool;
-pub use ring::SpscIndexRing;
+pub use ring::{LockFreeIndexRing, SpscIndexRing};
 pub use slot::{
     Completed, CompletedSlot, DeviceInFlight, DeviceSlotBindings, HostPinned, InFlightSlot,
     PinnedSlot, RxSlotBuffer, SlotState,
 };
-pub use stream::{CudaEvent, CudaStream};
+pub use stream::{CudaEvent, CudaGraphExec, CudaStream};
 
 #[cfg(test)]
 mod tests {

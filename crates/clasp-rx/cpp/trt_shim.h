@@ -25,8 +25,8 @@ typedef struct TrtTensorInfo {
     uint8_t is_input;
 } TrtTensorInfo;
 
-// Deserialize a TensorRT 10 serialized plan buffer into an engine handle.
-// Returns 0 on success, non-zero error code on failure.
+// Deserialize a TensorRT 10/11 serialized plan buffer into an engine handle.
+// Returns 0 on success, non-zero error code on failure. Never unwinds C++ exceptions.
 int32_t trt_engine_deserialize(
     const void* plan_data,
     size_t plan_size,
@@ -49,6 +49,22 @@ int32_t trt_context_create(
 );
 
 void trt_context_destroy(TrtContextHandle* ctx);
+
+// Select an active TensorRT optimization profile asynchronously on `cuda_stream`
+// (required for multi-UE dynamic batch / variable-PRB engines).
+int32_t trt_context_set_optimization_profile(
+    TrtContextHandle* ctx,
+    int32_t profile_index,
+    void* cuda_stream
+);
+
+// Bind explicit runtime tensor dimensions for dynamic-shape engines before enqueueV3.
+int32_t trt_context_set_input_shape(
+    TrtContextHandle* ctx,
+    const char* iq_tensor_name,
+    int32_t nb_dims,
+    const int64_t* dims
+);
 
 // Bind zero-copy GPU device pointers and launch asynchronous TensorRT enqueueV3.
 int32_t trt_context_enqueue_v3(

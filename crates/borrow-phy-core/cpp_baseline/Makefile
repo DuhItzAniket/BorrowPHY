@@ -1,5 +1,5 @@
 CXX ?= g++
-CXXFLAGS ?= -std=c++17 -O3 -Wall -Wextra
+CXXFLAGS ?= -std=c++17 -O3 -Wall -Wextra -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security
 CUDA_HOME ?= /usr/local/cuda
 TENSORRT_INC_DIR ?= /usr/include/x86_64-linux-gnu
 TENSORRT_LIB_DIR ?= /usr/lib/x86_64-linux-gnu

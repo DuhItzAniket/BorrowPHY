@@ -20,13 +20,16 @@ jobs:
       - name: Audit unsafe-Rust TCB footprint (< 300 LOC)
         run: python3 scripts/audit_unsafe.py
 
+      - name: Zero-Vulnerability & Supply-Chain Security Audit (0 External Rust Crates)
+        run: python3 scripts/security_audit.py
+
       - name: Run Clippy (deny all warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run unit tests and compile_fail safety doctests
+      - name: Run unit tests, zero-alloc proof, MPMC stress, eCPRI/LDPC & 5 compile_fail proofs
         run: cargo test --workspace
 
-      - name: Generate parity test vectors & run Rust closed-loop + open-loop benchmarks
+      - name: Generate parity test vectors & run Rust FP32/FP16/CUDA-Graph/eCPRI/LDPC benchmarks
         run: |
           python3 -m py_compile sionna_model/*.py scripts/*.py
           python3 sionna_model/export_neural_rx.py --mode synthetic --profile compact --out-dir sionna_model/test_vectors
@@ -36,9 +39,25 @@ jobs:
           cargo run --release -p borrow-phy-bench -- \
             --streams 3 --slots 500 --numerology 2 --open-loop-us 250
           cargo run --release -p borrow-phy-bench -- \
-            --streams 3 --slots 500 --numerology 2 --dtype f16 --open-loop-us 250
+            --streams 3 --slots 500 --numerology 2 --dtype f16 --cuda-graph --ecpri-bfp9 --ldpc --open-loop-us 250
 
-      - name: Build and run C++17 reference baseline & bug-injection suite
+      - name: Build and run hardened C++17 reference baseline & bug-injection suite
         run: |
           make -C crates/borrow-phy-core/cpp_baseline all
           ./crates/borrow-phy-core/cpp_baseline/baseline_rx_mock --streams 3 --slots 2000 --numerology 2 --profile compact
+
+  miri-ub-verification:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust nightly with Miri
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+
+      - name: Run Miri Undefined Behavior & Stacked Borrows Verification
+        run: |
+          cargo +nightly miri test -p zeph-iq --lib -- --skip concurrent_mpmc_stress
+          cargo +nightly miri test -p clasp-rx --lib
+          cargo +nightly miri test -p borrow-phy-core --lib

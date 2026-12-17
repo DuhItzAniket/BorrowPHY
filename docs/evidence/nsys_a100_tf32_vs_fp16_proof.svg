@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 690" width="1280" height="690" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif">
+<rect width="1280" height="690" rx="14" fill="#070A0E" stroke="#1E293B" stroke-width="1.5"/>
+<path d="M 0 14 Q 0 0 14 0 L 1266 0 Q 1280 0 1280 14 L 1280 58 L 0 58 Z" fill="#0E141C"/>
+<rect x="0" y="56" width="1280" height="4" fill="#76B900"/>
+<circle cx="28" cy="29" r="6" fill="#76B900"/>
+<text x="44" y="34" font-size="15" font-weight="800" letter-spacing="0.5"><tspan fill="#FFFFFF">NVIDIA NSIGHT SYSTEMS (nsys) — </tspan><tspan fill="#76B900">A100 TF32 vs. STRONGLY-TYPED FP16 DMA PROOF</tspan></text>
+<text x="1256" y="34" text-anchor="end" fill="#94A3B8" font-size="12" font-family="monospace">CUDA 12+ · TensorRT 11.5 · 350 Slots · 3 Streams</text>
+<g transform="translate(24, 76)">
+<rect width="296" height="86" rx="10" fill="#0D131B" stroke="#76B900" stroke-width="1.5"/>
+<text x="14" y="24" fill="#94A3B8" font-size="11.5" font-weight="700">Primary GEMM Kernel</text>
+<text x="14" y="52" fill="#76B900" font-size="20" font-weight="800" font-family="monospace">11.46 µs → 7.39 µs</text>
+<text x="14" y="73" fill="#CBD5E1" font-size="11">sm80_xmma_f16f16 (1.55× faster)</text>
+</g>
+<g transform="translate(336, 76)">
+<rect width="296" height="86" rx="10" fill="#0D131B" stroke="#00D4FF" stroke-width="1.5"/>
+<text x="14" y="24" fill="#94A3B8" font-size="11.5" font-weight="700">H2D Pinned PCIe DMA</text>
+<text x="14" y="52" fill="#00D4FF" font-size="20" font-weight="800" font-family="monospace">3.10 µs → 1.60 µs</text>
+<text x="14" y="73" fill="#CBD5E1" font-size="11">Half-BW FP16 8 KB (1.94× faster)</text>
+</g>
+<g transform="translate(648, 76)">
+<rect width="296" height="86" rx="10" fill="#0D131B" stroke="#F97316" stroke-width="1.5"/>
+<text x="14" y="24" fill="#94A3B8" font-size="11.5" font-weight="700">D2H Pinned PCIe DMA</text>
+<text x="14" y="52" fill="#F97316" font-size="20" font-weight="800" font-family="monospace">2.66 µs → 2.24 µs</text>
+<text x="14" y="73" fill="#CBD5E1" font-size="11">StdDev 75.9 ns (-15.8% latency)</text>
+</g>
+<g transform="translate(960, 76)">
+<rect width="296" height="86" rx="10" fill="#0D131B" stroke="#A855F7" stroke-width="1.5"/>
+<text x="14" y="24" fill="#94A3B8" font-size="11.5" font-weight="700">Total GPU Compute / Slot</text>
+<text x="14" y="52" fill="#A855F7" font-size="20" font-weight="800" font-family="monospace">287.7 µs → 213.1 µs</text>
+<text x="14" y="73" fill="#CBD5E1" font-size="11">DMA = 1.88% of GPU time (0 staging)</text>
+</g>
+<g transform="translate(24, 182)">
+<rect width="608" height="480" rx="10" fill="#0A0F14" stroke="#334155" stroke-width="1.4"/>
+<path d="M 0 10 Q 0 0 10 0 L 598 0 Q 608 0 608 10 L 608 32 L 0 32 Z" fill="#161E2B"/>
+<circle cx="16" cy="16" r="4.5" fill="#EF4444"/><circle cx="32" cy="16" r="4.5" fill="#F59E0B"/><circle cx="48" cy="16" r="4.5" fill="#22C55E"/>
+<text x="66" y="20" fill="#E2E8F0" font-size="11" font-weight="700" font-family="monospace">BASELINE: nsys stats — TF32 / FP32 DMA (nsys_summary.txt)</text>
+<text x="14" y="54" fill="#FDBA74" font-size="10.4" font-family="monospace" xml:space="preserve">** CUDA GPU Kernel Summary (cuda_gpu_kern_sum)</text>
+<text x="14" y="76" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve">Time%   Avg(us)   Med(us)  Kernel Name</text>
+<text x="14" y="98" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve">----------------------------------------------------------------------------</text>
+<text x="14" y="120" fill="#FDBA74" font-size="10.4" font-family="monospace" xml:space="preserve"> 19.9     11.46     11.42  sm80_xmma_fprop_implicit_gemm_f32f32_tf32f32_f32</text>
+<text x="14" y="142" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve"> 12.4      5.09      5.09  __myl_SqrtDivMulMulNegMulAddAddRelu_0xf481860e33</text>
+<text x="14" y="164" fill="#FDBA74" font-size="10.4" font-family="monospace" xml:space="preserve"> 12.1     11.61     11.65  sm80_xmma_fprop_implicit_gemm_f32f32_tf32f32_f32</text>
+<text x="14" y="186" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve">  9.1      2.92      2.91  __myl_SubMulTran_0x710d73d82afb005cc13e1f9d55421</text>
+<text x="14" y="208" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve">  8.9      5.10      5.09  __myl_Mean_0x7c1106035d0f0da77a3a5a11cc1c2ce9</text>
+<text x="14" y="230" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve">  8.8      3.17      3.17  void cuInt8::nchwToNhwcKernel&lt;float&gt;(int, int, i</text>
+<text x="14" y="252" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve">  8.1      2.58      2.59  __myl_MeanAdd_0x3b2c075624d4f4bb7af5a8249fea93da</text>
+<text x="14" y="274" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve"></text>
+<text x="14" y="296" fill="#FDBA74" font-size="10.4" font-family="monospace" xml:space="preserve">** CUDA GPU MemOps Summary (cuda_gpu_mem_time_sum)</text>
+<text x="14" y="318" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve">Time%  Count   Med(us)   Std(ns)  Operation</text>
+<text x="14" y="340" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve">----------------------------------------------------------------------------</text>
+<text x="14" y="362" fill="#38BDF8" font-size="10.4" font-family="monospace" xml:space="preserve"> 56.3    352      3.10   5,465.3  [CUDA memcpy Host-to-Device]</text>
+<text x="14" y="384" fill="#38BDF8" font-size="10.4" font-family="monospace" xml:space="preserve"> 43.1    350      2.66      57.0  [CUDA memcpy Device-to-Host]</text>
+<text x="14" y="406" fill="#CBD5E1" font-size="10.4" font-family="monospace" xml:space="preserve">  0.6      4      3.09     301.7  [CUDA memset]</text>
+</g>
+<g transform="translate(648, 182)">
+<rect width="608" height="480" rx="10" fill="#0A0F14" stroke="#76B900" stroke-width="1.6"/>
+<path d="M 0 10 Q 0 0 10 0 L 598 0 Q 608 0 608 10 L 608 32 L 0 32 Z" fill="#132210"/>
+<circle cx="16" cy="16" r="4.5" fill="#EF4444"/><circle cx="32" cy="16" r="4.5" fill="#F59E0B"/><circle cx="48" cy="16" r="4.5" fill="#76B900"/>
+<text x="66" y="20" fill="#A3E635" font-size="11" font-weight="700" font-family="monospace">OPTIMIZED: nsys stats — FP16 Tensor Core + Half-BW DMA</text>
+<text x="14" y="54" fill="#A3E635" font-size="10.4" font-family="monospace" xml:space="preserve">** CUDA GPU Kernel Summary (cuda_gpu_kern_sum)</text>
+<text x="14" y="76" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve">Time%   Avg(us)   Med(us)  Kernel Name</text>
+<text x="14" y="98" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve">----------------------------------------------------------------------------</text>
+<text x="14" y="120" fill="#A3E635" font-size="10.4" font-family="monospace" xml:space="preserve"> 27.7      7.39      7.33  sm80_xmma_fprop_implicit_gemm_indexed_f16f16_f16</text>
+<text x="14" y="142" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve"> 17.3      5.28      5.28  __myl_AddSqrtDivMulMulNegMulAddAddCastRelu_0x0b4</text>
+<text x="14" y="164" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve"> 14.7      3.48      3.49  void cuInt8::nchwTonhwc&lt;__half, (int)32, (int)32</text>
+<text x="14" y="186" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve"> 10.8      2.87      2.88  void cuInt8::nhwcTonchw&lt;__half, (int)32, (int)32</text>
+<text x="14" y="208" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve">  8.7      6.15      5.76  __myl_AddCastMeanSubMulMean_0x17f5e6cf3e20896bd0</text>
+<text x="14" y="230" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve">  7.9      3.35      3.36  __myl_CastMeanSubMulMean_0x3c13add578bb2de2b021d</text>
+<text x="14" y="252" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve">  3.3      7.08      7.14  __myl_AddSqrtDivMulMulNegMulAddAddCastReluCastMe</text>
+<text x="14" y="274" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve"></text>
+<text x="14" y="296" fill="#A3E635" font-size="10.4" font-family="monospace" xml:space="preserve">** CUDA GPU MemOps Summary (cuda_gpu_mem_time_sum)</text>
+<text x="14" y="318" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve">Time%  Count   Med(us)   Std(ns)  Operation</text>
+<text x="14" y="340" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve">----------------------------------------------------------------------------</text>
+<text x="14" y="362" fill="#38BDF8" font-size="10.4" font-family="monospace" xml:space="preserve"> 55.7    350      2.24      75.9  [CUDA memcpy Device-to-Host]</text>
+<text x="14" y="384" fill="#38BDF8" font-size="10.4" font-family="monospace" xml:space="preserve"> 43.6    352      1.60   2,761.4  [CUDA memcpy Host-to-Device]</text>
+<text x="14" y="406" fill="#E2E8F0" font-size="10.4" font-family="monospace" xml:space="preserve">  0.7      4      2.66     216.2  [CUDA memset]</text>
+</g>
+</svg>

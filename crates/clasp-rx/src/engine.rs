@@ -187,8 +187,22 @@ pub struct ExecutionContext<'engine> {
 }
 
 impl<'engine> ExecutionContext<'engine> {
+    /// Select an active TensorRT optimization profile asynchronously on `stream`.
+    pub fn set_optimization_profile(
+        &mut self,
+        profile_index: i32,
+        stream: &CudaStream,
+    ) -> Result<(), ClaspError> {
+        self.raw
+            .set_optimization_profile(profile_index, stream.raw_handle_addr())?;
+        Ok(())
+    }
+
     /// Bind `slot`'s GPU device I/Q and LLR slices directly to TensorRT I/O addresses
     /// (zero intermediate copies) and enqueue asynchronous `enqueueV3` inference on `stream`.
+    ///
+    /// If the loaded engine declares a dynamic batch axis (`dims[0] == -1`), automatically
+    /// calls `setInputShape` with the slot's concrete dimensions before `enqueueV3`.
     pub fn enqueue_slot(
         &mut self,
         slot: &mut InFlightSlot<'_>,
@@ -208,6 +222,17 @@ impl<'engine> ExecutionContext<'engine> {
                 actual: actual_dtype,
             }));
         }
+        if self
+            .engine
+            .iq_descriptor()
+            .dims
+            .iter()
+            .any(|&d| d < 0)
+        {
+            let concrete_dims = slot.shape().iq_dims().map(|d| d as i64);
+            self.raw
+                .set_input_shape(&self.engine.iq_name_c, &concrete_dims)?;
+        }
         let bindings = slot.device_bindings();
         self.raw.enqueue_v3(
             &self.engine.iq_name_c,
@@ -216,6 +241,44 @@ impl<'engine> ExecutionContext<'engine> {
             &self.engine.llr_name_c,
             bindings.llr_device_addr(),
             bindings.llr_len(),
+            stream.raw_handle_addr(),
+        )?;
+        Ok(())
+    }
+
+    /// Enqueue a dynamic-batch / variable-PRB slot (`active_shape`) whose footprint fits
+    /// within the pre-allocated `slot` backing buffer, invoking `setInputShape` before `enqueueV3`.
+    pub fn enqueue_slot_dynamic(
+        &mut self,
+        slot: &mut InFlightSlot<'_>,
+        active_shape: OfdmGridShape,
+        stream: &CudaStream,
+    ) -> Result<(), ClaspError> {
+        let actual_dtype = TensorDtype::from(slot.dtype());
+        if actual_dtype != self.engine.schema().dtype {
+            return Err(ClaspError::Schema(SchemaError::DtypeMismatch {
+                tensor: self.engine.schema().iq_tensor_name.clone(),
+                expected: self.engine.schema().dtype,
+                actual: actual_dtype,
+            }));
+        }
+        let bindings = slot.device_bindings();
+        if active_shape.iq_len() > bindings.iq_len() || active_shape.llr_len() > bindings.llr_len() {
+            return Err(ClaspError::SlotShapeMismatch {
+                expected: slot.shape(),
+                actual: active_shape,
+            });
+        }
+        let concrete_dims = active_shape.iq_dims().map(|d| d as i64);
+        self.raw
+            .set_input_shape(&self.engine.iq_name_c, &concrete_dims)?;
+        self.raw.enqueue_v3(
+            &self.engine.iq_name_c,
+            bindings.iq_device_addr(),
+            active_shape.iq_len(),
+            &self.engine.llr_name_c,
+            bindings.llr_device_addr(),
+            active_shape.llr_len(),
             stream.raw_handle_addr(),
         )?;
         Ok(())

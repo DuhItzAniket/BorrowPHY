@@ -11,12 +11,14 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use borrow_phy_core::{
-    evaluate_llr_parity, read_f32_bin, PipelineConfig, SubmitOutcome, TripleBufferedPipeline,
+    decompress_ecpri_bfp9_into_f16, decompress_ecpri_bfp9_into_f32, encode_ecpri_bfp9_symbol,
+    evaluate_llr_parity, read_f32_bin, HarqSoftBufferPool, NrLdpcDecoder, PipelineConfig,
+    SubmitOutcome, TripleBufferedPipeline, BFP9_BYTES_PER_PRB, ORAN_UPLANE_HEADER_BYTES,
 };
 use clasp_rx::{build_mock_plan, EngineSchema, NeuralRxEngine, TensorDtype};
 use histogram::LatencyHistogram;
 use nvtx::NvtxRange;
-use zeph_iq::{OfdmGridShape, SampleDtype, SlotPool, F16};
+use zeph_iq::{query_gpu_memory_info, OfdmGridShape, SampleDtype, SlotPool, F16};
 
 struct BenchArgs {
     num_streams: usize,
@@ -30,6 +32,9 @@ struct BenchArgs {
     parity_tol: f32,
     csv_path: Option<PathBuf>,
     open_loop_period_us: Option<u64>,
+    cuda_graph: bool,
+    ecpri_bfp9: bool,
+    ldpc_decode: bool,
 }
 
 impl Default for BenchArgs {
@@ -46,6 +51,9 @@ impl Default for BenchArgs {
             parity_tol: 1e-2,
             csv_path: None,
             open_loop_period_us: None,
+            cuda_graph: false,
+            ecpri_bfp9: false,
+            ldpc_decode: false,
         }
     }
 }
@@ -103,6 +111,15 @@ fn parse_args() -> Result<BenchArgs, String> {
                 args.open_loop_period_us =
                     Some(v.parse().map_err(|_| format!("invalid --open-loop-us: {v}"))?);
             }
+            "--cuda-graph" => {
+                args.cuda_graph = true;
+            }
+            "--ecpri-bfp9" => {
+                args.ecpri_bfp9 = true;
+            }
+            "--ldpc" => {
+                args.ldpc_decode = true;
+            }
             "--help" | "-h" => {
                 println!(
                     "BorrowPHY Benchmark Harness\n\
@@ -113,6 +130,9 @@ fn parse_args() -> Result<BenchArgs, String> {
                      --numerology <1|2>    5G NR numerology (1=500us, 2=250us; default: 1)\n  \
                      --profile <name>      Grid profile: compact | 51rb | 273rb (default: compact)\n  \
                      --dtype <f32|f16>     I/O tensor & pinned DMA precision (default: f32)\n  \
+                     --cuda-graph          Capture per-slot CUDA Graphs for single-call replay\n  \
+                     --ecpri-bfp9          Ingest real O-RAN Split 7.2x BFP9 eCPRI U-Plane packets\n  \
+                     --ldpc                Run in-runtime 16-process HARQ-IR + 5G NR LDPC + CRC-24A\n  \
                      --engine <path>       TensorRT .engine file (required for cuda-trt)\n  \
                      --parity-dir <dir>    Directory with iq_input.bin and llr_expected.bin\n  \
                      --parity-tol <f32>    MaxAE parity tolerance (default: 1e-2)\n  \
@@ -275,6 +295,44 @@ fn main() -> ExitCode {
         .collect();
     let template_iq_f16: Vec<F16> = template_iq_f32.iter().map(|&v| F16::from_f32(v)).collect();
 
+    // Optional O-RAN Split 7.2x BFP9 eCPRI U-Plane symbol packet (pre-encoded for zero-alloc replay).
+    let num_prbs = (shape.num_subcarriers / 12).min(256) as u16;
+    let mut ecpri_pkt = vec![0_u8; ORAN_UPLANE_HEADER_BYTES + usize::from(num_prbs) * BFP9_BYTES_PER_PRB];
+    if args.ecpri_bfp9 {
+        if let Err(err) = encode_ecpri_bfp9_symbol(
+            shape,
+            &template_iq_f32,
+            0,
+            0,
+            0,
+            num_prbs,
+            1,
+            0,
+            1,
+            &mut ecpri_pkt,
+        ) {
+            eprintln!("error encoding O-RAN BFP9 eCPRI template packet: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    // Optional in-runtime 5G NR HARQ-IR + QC-LDPC decoder workspace (pre-allocated once).
+    let mut ldpc_dec = NrLdpcDecoder::new_rate_half(64);
+    let mut harq_pool = HarqSoftBufferPool::new(ldpc_dec.n_bits());
+    let mut llr_scratch = vec![0.0_f32; ldpc_dec.n_bits()];
+    let mut tb_rx = [0_u8; 24];
+    let mut ldpc_blocks_decoded = 0_u64;
+
+    if args.cuda_graph {
+        match pipeline.capture_cuda_graphs() {
+            Ok(n) => println!("[BorrowPHY] Captured {n} per-slot CUDA Graphs for single-call replay"),
+            Err(err) => {
+                eprintln!("error capturing CUDA Graphs: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
     // Warmup phase.
     {
         let _nvtx = NvtxRange::push(b"borrowphy_warmup\0");
@@ -301,14 +359,39 @@ fn main() -> ExitCode {
     let wall_start = Instant::now();
     {
         let _nvtx = NvtxRange::push(b"borrowphy_measure\0");
+        let ecpri_mode = args.ecpri_bfp9;
+        let ldpc_mode = args.ldpc_decode;
+        let dtype_mode = args.dtype;
+        let mut handle_retired = |out: borrow_phy_core::CompletedOutput<'_>| {
+            if ldpc_mode {
+                match dtype_mode {
+                    SampleDtype::F32 => {
+                        let src = out.slot.as_llr_slice();
+                        let n = llr_scratch.len().min(src.len());
+                        llr_scratch[..n].copy_from_slice(&src[..n]);
+                    }
+                    SampleDtype::F16 => {
+                        let src = out.slot.as_llr_f16_slice();
+                        for (d, &s) in llr_scratch.iter_mut().zip(src.iter()) {
+                            *d = s.to_f32();
+                        }
+                    }
+                }
+                let pid = (out.slot.seq() as usize) % 16;
+                if let Some((comb, tx_cnt)) = harq_pool.combine(pid, &llr_scratch, true) {
+                    let _ = ldpc_dec.decode_to_tb(comb, 4, &mut tb_rx, tx_cnt);
+                    ldpc_blocks_decoded += 1;
+                }
+            }
+            hist.record_ns(out.latency.as_nanos() as u64);
+        };
+
         if let Some(period_us) = args.open_loop_period_us {
             let period = Duration::from_micros(period_us);
             for i in 0..args.measure_slots as u64 {
                 let target_arrival = wall_start + period.saturating_mul(i as u32);
                 while Instant::now() < target_arrival {
-                    let _ = pipeline.drain_ready(|out| {
-                        hist.record_ns(out.latency.as_nanos() as u64);
-                    });
+                    let _ = pipeline.drain_ready(&mut handle_retired);
                     std::hint::spin_loop();
                 }
                 let seq = (args.warmup_slots as u64) + i;
@@ -318,8 +401,14 @@ fn main() -> ExitCode {
                             .try_submit_open_loop(
                                 seq,
                                 target_arrival,
-                                |dst| dst.copy_from_slice(&template_iq_f32),
-                                |out| hist.record_ns(out.latency.as_nanos() as u64),
+                                |dst| {
+                                    if ecpri_mode {
+                                        let _ = decompress_ecpri_bfp9_into_f32(&ecpri_pkt, shape, 0, dst);
+                                    } else {
+                                        dst.copy_from_slice(&template_iq_f32);
+                                    }
+                                },
+                                &mut handle_retired,
                             )
                             .expect("open-loop submit");
                     }
@@ -328,8 +417,14 @@ fn main() -> ExitCode {
                             .try_submit_open_loop_f16(
                                 seq,
                                 target_arrival,
-                                |dst| dst.copy_from_slice(&template_iq_f16),
-                                |out| hist.record_ns(out.latency.as_nanos() as u64),
+                                |dst| {
+                                    if ecpri_mode {
+                                        let _ = decompress_ecpri_bfp9_into_f16(&ecpri_pkt, shape, 0, dst);
+                                    } else {
+                                        dst.copy_from_slice(&template_iq_f16);
+                                    }
+                                },
+                                &mut handle_retired,
                             )
                             .expect("open-loop f16 submit");
                     }
@@ -340,20 +435,30 @@ fn main() -> ExitCode {
                 let seq = (args.warmup_slots as u64) + i;
                 let outcome = match args.dtype {
                     SampleDtype::F32 => pipeline
-                        .submit_slot(seq, |dst| dst.copy_from_slice(&template_iq_f32))
+                        .submit_slot(seq, |dst| {
+                            if ecpri_mode {
+                                let _ = decompress_ecpri_bfp9_into_f32(&ecpri_pkt, shape, 0, dst);
+                            } else {
+                                dst.copy_from_slice(&template_iq_f32);
+                            }
+                        })
                         .expect("measure submit"),
                     SampleDtype::F16 => pipeline
-                        .submit_slot_f16(seq, |dst| dst.copy_from_slice(&template_iq_f16))
+                        .submit_slot_f16(seq, |dst| {
+                            if ecpri_mode {
+                                let _ = decompress_ecpri_bfp9_into_f16(&ecpri_pkt, shape, 0, dst);
+                            } else {
+                                dst.copy_from_slice(&template_iq_f16);
+                            }
+                        })
                         .expect("measure f16 submit"),
                 };
                 if let SubmitOutcome::EnqueuedAndRetired(out) = outcome {
-                    hist.record_ns(out.latency.as_nanos() as u64);
+                    handle_retired(out);
                 }
             }
         }
-        pipeline
-            .flush(|out| hist.record_ns(out.latency.as_nanos() as u64))
-            .expect("measure flush");
+        pipeline.flush(&mut handle_retired).expect("measure flush");
     }
     let wall_elapsed = wall_start.elapsed();
     let dropped_during = pipeline.frames_dropped() - dropped_before;
@@ -373,6 +478,7 @@ fn main() -> ExitCode {
         SampleDtype::F32 => "f32",
         SampleDtype::F16 => "f16",
     };
+    let graph_tag = if args.cuda_graph { "+cudagraph" } else { "" };
     let backend_label = if cfg!(feature = "cuda-trt") {
         "cuda-trt (NVIDIA TensorRT 10/11 + CUDA)"
     } else {
@@ -380,9 +486,22 @@ fn main() -> ExitCode {
     };
 
     println!("=== BorrowPHY Benchmark Report ===");
-    println!("  Backend            : {backend_label} [{dtype_tag}]");
+    println!("  Backend            : {backend_label} [{dtype_tag}{graph_tag}]");
+    if let Ok(mem) = query_gpu_memory_info() {
+        println!(
+            "  GPU VRAM           : {:.1} MiB free / {:.1} MiB total",
+            (mem.free_bytes as f64) / (1024.0 * 1024.0),
+            (mem.total_bytes as f64) / (1024.0 * 1024.0)
+        );
+    }
     println!("  Grid profile       : {} ({:?})", args.profile, shape.iq_dims());
     println!("  Concurrent streams : {}", args.num_streams);
+    if args.ecpri_bfp9 || args.ldpc_decode {
+        println!(
+            "  L1 PHY stages      : ecpri_bfp9={} | harq_ldpc={} (decoded={})",
+            args.ecpri_bfp9, args.ldpc_decode, ldpc_blocks_decoded
+        );
+    }
     println!("  Measured slots     : {}", summary.count);
     println!("  5G NR numerology   : mu={} ({} us slot budget)", args.numerology, slot_budget_us);
     println!("  Throughput         : {:.1} slots/sec | {:.2} Mbps (coded LLR)", slots_per_sec, throughput_mbps);
@@ -410,12 +529,17 @@ fn main() -> ExitCode {
                         "runtime,backend,profile,streams,slots,numerology,slots_per_sec,mbps,min_us,mean_us,p50_us,p90_us,p99_us,p999_us,max_us,jitter_us,deadline_miss_pct,drop_rate_pct"
                     );
                 }
-                let backend_short = if cfg!(feature = "cuda-trt") {
+                let base_short = if cfg!(feature = "cuda-trt") {
                     if args.dtype == SampleDtype::F16 { "cuda-trt-f16" } else { "cuda-trt" }
                 } else if args.dtype == SampleDtype::F16 {
                     "mock-gpu-f16"
                 } else {
                     "mock-gpu"
+                };
+                let backend_short = if args.cuda_graph {
+                    format!("{base_short}-graph")
+                } else {
+                    base_short.to_string()
                 };
                 let _ = writeln!(
                     f,

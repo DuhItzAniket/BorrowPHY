@@ -54,13 +54,13 @@
   <g transform="translate(324, 78)">
     <rect width="618" height="162" rx="10" fill="#FFFFFF" stroke="#4D7C0F" stroke-width="1.8"/>
     <path d="M 0 10 Q 0 0 10 0 L 608 0 Q 618 0 618 10 L 618 34 L 0 34 Z" fill="#3F6212"/>
-    <text x="309" y="22" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="700" letter-spacing="0.6">2. ZEPH-IQ — AFFINE TYPESTATE DMA ENGINE (crates/zeph-iq · 92 unsafe LOC)</text>
+    <text x="309" y="22" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="700" letter-spacing="0.6">2. ZEPH-IQ — AFFINE TYPESTATE DMA &amp; CUDA GRAPHS (crates/zeph-iq · 113 unsafe LOC)</text>
 
     <!-- 3 State Boxes inside ZephIQ -->
     <rect x="16" y="48" width="176" height="62" rx="7" fill="#FFF7ED" stroke="#EA580C" stroke-width="1.3"/>
     <text x="104" y="67" text-anchor="middle" fill="#9A3412" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">PinnedSlot&lt;'p&gt;</text>
     <text x="104" y="83" text-anchor="middle" fill="#475569" font-size="10">HostPinned (cudaHostAlloc)</text>
-    <text x="104" y="99" text-anchor="middle" fill="#C2410C" font-size="9.5" font-family="'JetBrains Mono', monospace">as_iq_f16_mut_slice()</text>
+    <text x="104" y="99" text-anchor="middle" fill="#C2410C" font-size="9.5" font-family="'JetBrains Mono', monospace">launch_graph() / submit_h2d()</text>
 
     <rect x="221" y="48" width="176" height="62" rx="7" fill="#F0FDF4" stroke="#76B900" stroke-width="1.5"/>
     <text x="309" y="67" text-anchor="middle" fill="#365314" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">InFlightSlot&lt;'p&gt;</text>
@@ -78,38 +78,38 @@
 
     <!-- Bottom bar inside ZephIQ -->
     <rect x="16" y="122" width="586" height="28" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
-    <text x="309" y="140" text-anchor="middle" fill="#0F172A" font-size="9.8" font-weight="600">Lock-Free #[repr(align(64))] SpscIndexRing · Zero Allocs · 4 CI compile_fail Proofs · Defensive Drop Sync</text>
+    <text x="309" y="140" text-anchor="middle" fill="#0F172A" font-size="9.6" font-weight="600">Vyukov Lock-Free MPMC Ring · CUDA Graph Capture/Replay · 4 compile_fail Proofs · Miri UB-Verified</text>
   </g>
 
   <!-- ==================== 3. CENTER DARK HUB: BORROW-PHY-CORE ==================== -->
   <g transform="translate(324, 272)">
     <rect width="618" height="126" rx="11" fill="#0B1320" stroke="#00D4FF" stroke-width="2"/>
-    <text x="309" y="25" text-anchor="middle" fill="#38BDF8" font-size="13" font-weight="800" letter-spacing="0.8">3. BORROW-PHY-CORE — #![forbid(unsafe_code)] ORCHESTRATOR (0 unsafe LOC)</text>
+    <text x="309" y="25" text-anchor="middle" fill="#38BDF8" font-size="11.8" font-weight="800" letter-spacing="0.4">3. BORROW-PHY-CORE — #![forbid(unsafe_code)] L1 RUNTIME (0 unsafe LOC)</text>
 
     <rect x="18" y="38" width="282" height="74" rx="7" fill="#111C2E" stroke="#76B900" stroke-width="1.3"/>
-    <text x="159" y="57" text-anchor="middle" fill="#A3E635" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">TripleBufferedPipeline&lt;'p, 'e&gt;</text>
-    <text x="159" y="75" text-anchor="middle" fill="#E2E8F0" font-size="10.5">Closed-Loop Saturation &amp; Open-Loop RAN</text>
-    <text x="159" y="92" text-anchor="middle" fill="#94A3B8" font-size="10">1/2/3/4/8 Non-Blocking CUDA Streams</text>
-    <text x="159" y="105" text-anchor="middle" fill="#76B900" font-size="9.5" font-family="'JetBrains Mono', monospace">cudaEventQuery Non-Blocking Harvest</text>
+    <text x="159" y="57" text-anchor="middle" fill="#A3E635" font-size="11.2" font-weight="700" font-family="'JetBrains Mono', monospace">eCPRI BFP9 + CUDA-Graph Pipeline</text>
+    <text x="159" y="75" text-anchor="middle" fill="#E2E8F0" font-size="10.2">O-RAN Split 7.2x BFP9 → PinnedSlot</text>
+    <text x="159" y="91" text-anchor="middle" fill="#94A3B8" font-size="10">Closed/Open-Loop + RCU EngineBank</text>
+    <text x="159" y="105" text-anchor="middle" fill="#76B900" font-size="9.5" font-family="'JetBrains Mono', monospace">0 Heap Allocs (CountingAllocator)</text>
 
     <rect x="318" y="38" width="282" height="74" rx="7" fill="#111C2E" stroke="#F97316" stroke-width="1.3"/>
-    <text x="459" y="57" text-anchor="middle" fill="#FDBA74" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">Parity &amp; Real-Time Telemetry</text>
-    <text x="459" y="75" text-anchor="middle" fill="#E2E8F0" font-size="10.5">Scheduled-Arrival Open-Loop Accounting</text>
-    <text x="459" y="92" text-anchor="middle" fill="#94A3B8" font-size="10">LLR MAE · RMSE · Bit Agreement · Drops</text>
-    <text x="459" y="105" text-anchor="middle" fill="#FDBA74" font-size="9.5" font-family="'JetBrains Mono', monospace">Zero Coordinated Omission</text>
+    <text x="459" y="57" text-anchor="middle" fill="#FDBA74" font-size="11.2" font-weight="700" font-family="'JetBrains Mono', monospace">HARQ-IR + 5G NR LDPC + CRC-24A</text>
+    <text x="459" y="75" text-anchor="middle" fill="#E2E8F0" font-size="10.2">16-Process Soft LLR Combining Pool</text>
+    <text x="459" y="91" text-anchor="middle" fill="#94A3B8" font-size="10">QC-LDPC Normalized Min-Sum Decoder</text>
+    <text x="459" y="105" text-anchor="middle" fill="#FDBA74" font-size="9.5" font-family="'JetBrains Mono', monospace">TS 38.212 CRC-24A Verified TBs</text>
   </g>
 
   <!-- ==================== 4. BOTTOM CENTER: CLASP-RX (CYAN) ==================== -->
   <g transform="translate(324, 434)">
     <rect width="618" height="190" rx="10" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.8"/>
     <path d="M 0 10 Q 0 0 10 0 L 608 0 Q 618 0 618 10 L 618 34 L 0 34 Z" fill="#0369A1"/>
-    <text x="309" y="22" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="700" letter-spacing="0.6">4. CLASP-RX — RAII TENSORRT 10/11 EXECUTION CORE (crates/clasp-rx · 30 unsafe LOC)</text>
+    <text x="309" y="22" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="700" letter-spacing="0.6">4. CLASP-RX — RAII TENSORRT 10/11 EXECUTION CORE (crates/clasp-rx · 45 unsafe LOC)</text>
 
     <rect x="16" y="48" width="284" height="82" rx="7" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.2"/>
     <text x="158" y="68" text-anchor="middle" fill="#0369A1" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">NeuralRxEngine + EngineSchema</text>
-    <text x="158" y="86" text-anchor="middle" fill="#1E293B" font-size="10.5">Load-Time Schema Check: Name, Rank,</text>
-    <text x="158" y="101" text-anchor="middle" fill="#1E293B" font-size="10.5">Dims, Direction &amp; Dtype (F32 / F16)</text>
-    <text x="158" y="119" text-anchor="middle" fill="#0284C7" font-size="10" font-weight="700">140-LOC C++17 Shim · 6 C-ABI Calls</text>
+    <text x="158" y="86" text-anchor="middle" fill="#1E293B" font-size="10.5">Load-Time Schema + Dynamic Shapes</text>
+    <text x="158" y="101" text-anchor="middle" fill="#1E293B" font-size="10.5">setInputShape &amp; Opt Profiles (Multi-UE)</text>
+    <text x="158" y="119" text-anchor="middle" fill="#0284C7" font-size="10" font-weight="700">catch(...) FFI Guards · Hardened C++17</text>
 
     <rect x="318" y="48" width="284" height="82" rx="7" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.2"/>
     <text x="460" y="68" text-anchor="middle" fill="#0369A1" font-size="11.5" font-weight="700" font-family="'JetBrains Mono', monospace">ExecutionContext&lt;'engine&gt;</text>
@@ -125,10 +125,10 @@
   <g transform="translate(24, 424)">
     <rect width="262" height="200" rx="10" fill="#FFFFFF" stroke="#EA580C" stroke-width="1.6"/>
     <path d="M 0 10 Q 0 0 10 0 L 252 0 Q 262 0 262 10 L 262 34 L 0 34 Z" fill="#C2410C"/>
-    <text x="131" y="22" text-anchor="middle" fill="#FFFFFF" font-size="11.5" font-weight="700" letter-spacing="0.5">VERIFICATION &amp; C++17 BASELINE</text>
+    <text x="131" y="22" text-anchor="middle" fill="#FFFFFF" font-size="11.5" font-weight="700" letter-spacing="0.5">ZERO-VULN &amp; MIRI VERIFICATION</text>
 
-    <text x="131" y="57" text-anchor="middle" fill="#0F172A" font-size="11.5" font-weight="700">Automated Unsafe TCB Auditor</text>
-    <text x="131" y="75" text-anchor="middle" fill="#475569" font-size="10.5">128 / 2,906 LOC (4.40%) · 100% Documented</text>
+    <text x="131" y="57" text-anchor="middle" fill="#0F172A" font-size="11.5" font-weight="700">Unsafe TCB &amp; Supply-Chain Gate</text>
+    <text x="131" y="75" text-anchor="middle" fill="#475569" font-size="10.2">164 / 4,267 LOC (3.84%) · 0 External CVEs</text>
 
     <rect x="14" y="88" width="234" height="50" rx="6" fill="#FFF7ED" stroke="#FB923C" stroke-width="1"/>
     <text x="131" y="107" text-anchor="middle" fill="#9A3412" font-size="10.5" font-weight="700">5/5 Bugs Rejected at Compile Time</text>

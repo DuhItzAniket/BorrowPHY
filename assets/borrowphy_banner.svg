@@ -105,8 +105,8 @@
   <!-- Card 4: Violet -->
   <g transform="translate(612, 222)">
     <rect width="176" height="68" rx="10" fill="#0B1218" stroke="#A855F7" stroke-width="1.4"/>
-    <text x="14" y="31" fill="#C084FC" font-size="24" font-weight="800" font-family="'JetBrains Mono', 'Fira Code', monospace">4.40%</text>
-    <text x="14" y="52" fill="#CBD5E1" font-size="11.5" font-weight="500">Unsafe TCB · 0% Core</text>
+    <text x="14" y="31" fill="#C084FC" font-size="24" font-weight="800" font-family="'JetBrains Mono', 'Fira Code', monospace">3.84%</text>
+    <text x="14" y="52" fill="#CBD5E1" font-size="11.5" font-weight="500">Unsafe TCB · 0 CVEs</text>
   </g>
 
   <!-- Bottom Tech Pill Strip -->
@@ -115,19 +115,19 @@
     <text x="48" y="18" text-anchor="middle" fill="#F8FAFC">Rust 2021</text>
 
     <rect x="108" y="0" width="128" height="28" rx="6" fill="#0D190C" stroke="#76B900" stroke-width="1.1"/>
-    <text x="172" y="18" text-anchor="middle" fill="#A3E635">TensorRT 10/11</text>
+    <text x="172" y="18" text-anchor="middle" fill="#A3E635">CUDA Graphs</text>
 
     <rect x="248" y="0" width="114" height="28" rx="6" fill="#0D190C" stroke="#76B900" stroke-width="1.1"/>
-    <text x="305" y="18" text-anchor="middle" fill="#A3E635">Sionna 2.x</text>
+    <text x="305" y="18" text-anchor="middle" fill="#A3E635">TensorRT 11</text>
 
     <rect x="374" y="0" width="118" height="28" rx="6" fill="#0A1924" stroke="#00D4FF" stroke-width="1.1"/>
-    <text x="433" y="18" text-anchor="middle" fill="#38BDF8">FP16 DMA</text>
+    <text x="433" y="18" text-anchor="middle" fill="#38BDF8">eCPRI BFP9</text>
 
     <rect x="504" y="0" width="112" height="28" rx="6" fill="#1F120A" stroke="#F97316" stroke-width="1.1"/>
-    <text x="560" y="18" text-anchor="middle" fill="#FDBA74">Typestate</text>
+    <text x="560" y="18" text-anchor="middle" fill="#FDBA74">LDPC+HARQ</text>
 
     <rect x="628" y="0" width="112" height="28" rx="6" fill="#170E24" stroke="#A855F7" stroke-width="1.1"/>
-    <text x="684" y="18" text-anchor="middle" fill="#D8B4FE">TESSERON</text>
+    <text x="684" y="18" text-anchor="middle" fill="#D8B4FE">Miri · 0 UB</text>
   </g>
 
   <!-- ==================== RIGHT SCHEMATIC: AFFINE TYPESTATE DMA ENGINE ==================== -->
@@ -141,7 +141,7 @@
     <!-- Top Node: SlotPool -->
     <rect x="130" y="50" width="162" height="44" rx="8" fill="#111827" stroke="#475569" stroke-width="1.4"/>
     <text x="211" y="69" text-anchor="middle" fill="#FFFFFF" font-size="12.5" font-weight="700" font-family="'JetBrains Mono', monospace">SlotPool</text>
-    <text x="211" y="84" text-anchor="middle" fill="#94A3B8" font-size="10">cudaHostAlloc · SpscRing</text>
+    <text x="211" y="84" text-anchor="middle" fill="#94A3B8" font-size="10">cudaHostAlloc · MpmcRing</text>
 
     <!-- Middle Left: PinnedSlot (Rust Orange) -->
     <rect x="28" y="128" width="164" height="54" rx="9" fill="#1B120C" stroke="#F97316" stroke-width="1.6"/>
